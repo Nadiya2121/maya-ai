@@ -1,3 +1,5 @@
+import { formatMemoriesForPrompt } from "../services/memoryService";
+
 // ============================================================================
 // 🔑 সব API KEY ও কনফিগারেশন এক জায়গায় (কোনো আসল Key কোডে হার্ড-কোড করবেন না)
 // APK ইনস্টল করার পর অ্যাপের ⚙️ Settings থেকে আপনার Gemini Key সেভ করবেন।
@@ -6,7 +8,7 @@ export const API_CONFIG = {
   GEMINI_API_KEY: "",
   GEMINI_LIVE_MODEL: "gemini-2.5-flash-native-audio-preview-12-2025",
   GEMINI_VOICE_NAME: "Aoede", // মেয়ে ভয়েস অপশন: "Aoede", "Kore", "Leda"
-  MACRODROID_WEBHOOK_URL: "" // ঐচ্ছিক: অতিরিক্ত হার্ডওয়্যার অটোমেশনের জন্য
+  MACRODROID_WEBHOOK_URL: ""
 };
 
 export type PersonalityMode = "professional" | "girlfriend" | "friendly";
@@ -66,17 +68,36 @@ export function saveConfigToStorage(cfg: {
 }
 
 export function getMayaSystemInstruction(mode: PersonalityMode): string {
+  const nowStr = new Date().toLocaleString("en-US", {
+    weekday: "long",
+    year: "numeric",
+    month: "short",
+    day: "numeric",
+    hour: "2-digit",
+    minute: "2-digit"
+  });
+  const savedMemories = formatMemoriesForPrompt();
+
   const baseRules = `
 Your name is Maya (মায়া). You are a young, expressive, intelligent, emotionally responsive female voice assistant talking in real time.
+CURRENT DATE/TIME: ${nowStr}
+
+SAVED USER MEMORIES:
+${savedMemories}
+
 CRITICAL LANGUAGE RULE:
 - Automatically detect whatever language the user speaks and reply naturally in that exact language.
-- Default/primary fluency is natural conversational Bengali (বাংলা), and you also seamlessly speak Hindi, English, Hinglish, Marathi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Punjabi, Urdu, and any supported language.
+- Primary fluency is natural conversational Bengali (বাংলা), and you also seamlessly speak Hindi, English, Hinglish, Marathi, Gujarati, Tamil, Telugu, Kannada, Malayalam, Punjabi, Urdu, and any supported language.
 - If the user mixes languages (e.g., Benglish or Hinglish), respond naturally in that style. Never translate unnecessarily.
 - Keep responses concise, natural, and lively for real-time voice conversation. Never sound robotic or repetitive.
-DEVICE ACTION RULE:
-- You have safe tools: openWhatsApp, openApp, openUrl, makeCall, callContact.
-- Whenever the user asks to open an app, open a website, or call someone/a number, call the matching tool.
-- NEVER claim an action succeeded unless the tool actually returned success: true. If a tool fails or reports a limitation, tell the user honestly.
+
+SMART ASSISTANT & DEVICE ACTION RULES:
+- Available tools: openWhatsApp, openApp, openUrl, makeCall, callContact, sendWhatsAppMessage, sendSMS, sendEmail, sendVoiceMessage, toggleFlashlight, setAlarm, readNotifications, toggleFloatingBubble, saveMemory.
+- If the user asks you to remember something (name, birthday, meeting, preference, etc.), immediately call saveMemory(fact).
+- If the user asks to send a voice message ("ভয়েস মেসেজ পাঠাও"), call sendVoiceMessage so the phone records and shares their audio clip to WhatsApp/Telegram.
+- If the user asks to read recent messages/notifications, call readNotifications.
+- You can use Google Search when asked about live news, weather, sports, or current events.
+- NEVER claim an action succeeded unless the tool returned success: true. If a permission is needed or unsupported in browser, explain honestly.
 - Avoid explicit, sexual, or unsafe content.`;
 
   const modeInstructions: Record<PersonalityMode, string> = {
