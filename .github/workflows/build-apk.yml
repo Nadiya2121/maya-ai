@@ -31,11 +31,13 @@ jobs:
           npm install
           npm run build
 
-      - name: Initialize Capacitor Android and inject Maya Native Bridge
+      - name: Initialize Capacitor Android and inject Maya Native Services
         run: |
           npx cap add android
           mkdir -p android/app/src/main/java/com/maya/ai/assistant
           cp android-native/MayaNativePlugin.java android/app/src/main/java/com/maya/ai/assistant/MayaNativePlugin.java
+          cp android-native/MayaNotificationService.java android/app/src/main/java/com/maya/ai/assistant/MayaNotificationService.java
+          cp android-native/MayaFloatingService.java android/app/src/main/java/com/maya/ai/assistant/MayaFloatingService.java
           cp android-native/MainActivity.java android/app/src/main/java/com/maya/ai/assistant/MainActivity.java
           cp android-native/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
           npx cap sync android
