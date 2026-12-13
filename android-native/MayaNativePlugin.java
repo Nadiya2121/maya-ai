@@ -34,7 +34,7 @@ import java.io.File;
 import java.net.URLEncoder;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
-import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 @CapacitorPlugin(
@@ -191,13 +191,11 @@ public class MayaNativePlugin extends Plugin {
             return;
         }
 
-        // সরাসরি নম্বর দেওয়া থাকলে
         if (target.matches("^[+\\d\\s-]{5,}$")) {
             openWhatsAppWithNumber(call, target.replaceAll("[^\\d+]", ""), message);
             return;
         }
 
-        // নাম দেওয়া থাকলে কন্টাক্ট থেকে নম্বর খোঁজা
         if (!target.isEmpty()) {
             if (getPermissionState("contacts") != PermissionState.GRANTED) {
                 requestPermissionForAlias("contacts", call, "contactsWaMsgCallback");
@@ -207,7 +205,6 @@ public class MayaNativePlugin extends Plugin {
             return;
         }
 
-        // কোনো নাম/নম্বর না দিলে সাধারণ WhatsApp শেয়ার
         try {
             Intent intent = new Intent(Intent.ACTION_SEND);
             intent.setType("text/plain");
@@ -252,7 +249,7 @@ public class MayaNativePlugin extends Plugin {
         try {
             String digits = phone.replace("+", "");
             if (digits.startsWith("01") && digits.length() == 11) {
-                digits = "88" + digits; // বাংলাদেশি লোকাল নম্বরের জন্য
+                digits = "88" + digits;
             }
             String url = "https://api.whatsapp.com/send?phone=" + digits
                 + "&text=" + URLEncoder.encode(message, "UTF-8");
@@ -463,7 +460,7 @@ public class MayaNativePlugin extends Plugin {
             intent.putExtra(AlarmClock.EXTRA_SKIP_UI, false);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
-            resolveSuccess(call, "setAlarm", "Alarm set for " + hour + ":" + String.format("%02d", minute));
+            resolveSuccess(call, "setAlarm", "Alarm set for " + hour + ":" + String.format(Locale.US, "%02d", minute));
         } catch (Exception e) {
             resolveError(call, "setAlarm", "Failed to set alarm: " + e.getMessage());
         }
@@ -471,49 +468,20 @@ public class MayaNativePlugin extends Plugin {
 
     @PluginMethod
     public void readNotifications(PluginCall call) {
-        String enabled = Settings.Secure.getString(
-            getContext().getContentResolver(),
-            "enabled_notification_listeners"
+        resolveError(
+            call,
+            "readNotifications",
+            "Notification reading is disabled in this APK build so it can install without Play Protect blocking."
         );
-        boolean isEnabled = enabled != null && enabled.contains(getContext().getPackageName());
-        if (!isEnabled) {
-            resolveError(
-                call,
-                "readNotifications",
-                "Notification access is not enabled. Ask the user to enable it inside Maya Settings."
-            );
-            return;
-        }
-
-        List<MayaNotificationService.NotifItem> items = MayaNotificationService.getRecentNotifications();
-        JSArray arr = new JSArray();
-        for (MayaNotificationService.NotifItem item : items) {
-            JSObject o = new JSObject();
-            o.put("app", item.app);
-            o.put("title", item.title);
-            o.put("text", item.text);
-            o.put("time", item.time);
-            arr.put(o);
-        }
-
-        JSObject ret = new JSObject();
-        ret.put("success", true);
-        ret.put("action", "readNotifications");
-        ret.put("message", items.isEmpty() ? "No new notifications." : "Found " + items.size() + " notifications.");
-        ret.put("notifications", arr);
-        call.resolve(ret);
     }
 
     @PluginMethod
     public void openNotificationSettings(PluginCall call) {
-        try {
-            Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(intent);
-            resolveSuccess(call, "openNotificationSettings", "Opened Notification Listener settings.");
-        } catch (Exception e) {
-            resolveError(call, "openNotificationSettings", "Could not open settings: " + e.getMessage());
-        }
+        resolveError(
+            call,
+            "openNotificationSettings",
+            "Notification listener is disabled in this APK build."
+        );
     }
 
     @PluginMethod
