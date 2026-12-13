@@ -1,7 +1,11 @@
 const DB_NAME = "maya_avatar_db";
 const STORE_NAME = "media";
 
-export type AvatarMediaKey = "idleVideo" | "speakingVideo" | "customGlb";
+export type AvatarMediaKey =
+  | "idleVideo"
+  | "listeningVideo"
+  | "speakingVideo"
+  | "customGlb";
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
