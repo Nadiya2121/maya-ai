@@ -1,0 +1,53 @@
+name: Build Maya AI Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+
+      - name: Install dependencies and build web app
+        run: |
+          npm install
+          npm run build
+
+      - name: Initialize Capacitor Android and inject Maya Native Bridge
+        run: |
+          npx cap add android
+          mkdir -p android/app/src/main/java/com/maya/ai/assistant
+          cp android-native/MayaNativePlugin.java android/app/src/main/java/com/maya/ai/assistant/MayaNativePlugin.java
+          cp android-native/MainActivity.java android/app/src/main/java/com/maya/ai/assistant/MainActivity.java
+          cp android-native/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+
+      - name: Upload Maya AI APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Maya-AI-APK
+          path: android/app/build/outputs/apk/debug/app-debug.apk
