@@ -1,16 +1,24 @@
 package com.maya.ai.assistant;
 
 import android.Manifest;
+import android.app.AlertDialog;
 import android.content.ContentResolver;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
+import android.media.MediaRecorder;
 import android.net.Uri;
+import android.os.Build;
+import android.provider.AlarmClock;
 import android.provider.ContactsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 
 import androidx.core.content.ContextCompat;
+import androidx.core.content.FileProvider;
 
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -22,15 +30,19 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.File;
+import java.net.URLEncoder;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 @CapacitorPlugin(
     name = "MayaNative",
     permissions = {
         @Permission(alias = "contacts", strings = { Manifest.permission.READ_CONTACTS }),
-        @Permission(alias = "call", strings = { Manifest.permission.CALL_PHONE })
+        @Permission(alias = "call", strings = { Manifest.permission.CALL_PHONE }),
+        @Permission(alias = "audio", strings = { Manifest.permission.RECORD_AUDIO })
     }
 )
 public class MayaNativePlugin extends Plugin {
@@ -46,23 +58,16 @@ public class MayaNativePlugin extends Plugin {
         ALLOWED_PACKAGES.put("chrome", "com.android.chrome");
         ALLOWED_PACKAGES.put("spotify", "com.spotify.music");
         ALLOWED_PACKAGES.put("telegram", "org.telegram.messenger");
+        ALLOWED_PACKAGES.put("gmail", "com.google.android.gm");
     }
 
     @PluginMethod
     public void openWhatsApp(PluginCall call) {
         if (launchPackage("com.whatsapp") || launchPackage("com.whatsapp.w4b")) {
-            JSObject ret = new JSObject();
-            ret.put("success", true);
-            ret.put("action", "openWhatsApp");
-            ret.put("message", "WhatsApp opened on your phone.");
-            call.resolve(ret);
-            return;
+            resolveSuccess(call, "openWhatsApp", "WhatsApp opened on your phone.");
+        } else {
+            resolveError(call, "openWhatsApp", "WhatsApp is not installed on this device.");
         }
-        JSObject ret = new JSObject();
-        ret.put("success", false);
-        ret.put("action", "openWhatsApp");
-        ret.put("error", "WhatsApp is not installed on this device.");
-        call.resolve(ret);
     }
 
     @PluginMethod
@@ -142,43 +147,428 @@ public class MayaNativePlugin extends Plugin {
             resolveError(call, "callContact", "Contact name cannot be empty.");
             return;
         }
-
         if (getPermissionState("contacts") != PermissionState.GRANTED) {
-            requestPermissionForAlias("contacts", call, "contactsPermsCallback");
+            requestPermissionForAlias("contacts", call, "contactsCallCallback");
             return;
         }
-        performContactSearchAndCall(call);
+        executeCallContact(call);
     }
 
     @PermissionCallback
-    private void contactsPermsCallback(PluginCall call) {
+    private void contactsCallCallback(PluginCall call) {
         if (getPermissionState("contacts") == PermissionState.GRANTED) {
-            performContactSearchAndCall(call);
+            executeCallContact(call);
         } else {
             resolveError(call, "callContact", "Contacts permission was denied.");
         }
     }
 
-    private void performContactSearchAndCall(PluginCall call) {
+    private void executeCallContact(PluginCall call) {
         String queryName = call.getString("contactName", "").trim();
-        ContentResolver cr = getContext().getContentResolver();
+        Map<String, String> matches = findMatchingContacts(queryName);
+        if (matches == null) {
+            resolveError(call, "callContact", "Failed reading contacts.");
+            return;
+        }
+        if (matches.isEmpty()) {
+            resolveError(call, "callContact", "No contact found matching '" + queryName + "'.");
+            return;
+        }
+        if (matches.size() == 1) {
+            Map.Entry<String, String> entry = matches.entrySet().iterator().next();
+            startPhoneIntent(call, "callContact", entry.getValue(), entry.getKey());
+            return;
+        }
+        resolveMultipleContacts(call, "callContact", matches);
+    }
 
+    @PluginMethod
+    public void sendWhatsAppMessage(PluginCall call) {
+        String target = call.getString("contactOrPhone", "").trim();
+        String message = call.getString("message", "").trim();
+        if (message.isEmpty()) {
+            resolveError(call, "sendWhatsAppMessage", "Message cannot be empty.");
+            return;
+        }
+
+        // সরাসরি নম্বর দেওয়া থাকলে
+        if (target.matches("^[+\\d\\s-]{5,}$")) {
+            openWhatsAppWithNumber(call, target.replaceAll("[^\\d+]", ""), message);
+            return;
+        }
+
+        // নাম দেওয়া থাকলে কন্টাক্ট থেকে নম্বর খোঁজা
+        if (!target.isEmpty()) {
+            if (getPermissionState("contacts") != PermissionState.GRANTED) {
+                requestPermissionForAlias("contacts", call, "contactsWaMsgCallback");
+                return;
+            }
+            executeWaMessageWithContact(call, target, message);
+            return;
+        }
+
+        // কোনো নাম/নম্বর না দিলে সাধারণ WhatsApp শেয়ার
+        try {
+            Intent intent = new Intent(Intent.ACTION_SEND);
+            intent.setType("text/plain");
+            intent.setPackage("com.whatsapp");
+            intent.putExtra(Intent.EXTRA_TEXT, message);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "sendWhatsAppMessage", "Opened WhatsApp to choose recipient and send.");
+        } catch (Exception e) {
+            resolveError(call, "sendWhatsAppMessage", "WhatsApp not available: " + e.getMessage());
+        }
+    }
+
+    @PermissionCallback
+    private void contactsWaMsgCallback(PluginCall call) {
+        if (getPermissionState("contacts") == PermissionState.GRANTED) {
+            executeWaMessageWithContact(
+                call,
+                call.getString("contactOrPhone", "").trim(),
+                call.getString("message", "").trim()
+            );
+        } else {
+            resolveError(call, "sendWhatsAppMessage", "Contacts permission denied.");
+        }
+    }
+
+    private void executeWaMessageWithContact(PluginCall call, String name, String message) {
+        Map<String, String> matches = findMatchingContacts(name);
+        if (matches == null || matches.isEmpty()) {
+            resolveError(call, "sendWhatsAppMessage", "Contact '" + name + "' not found.");
+            return;
+        }
+        if (matches.size() > 1) {
+            resolveMultipleContacts(call, "sendWhatsAppMessage", matches);
+            return;
+        }
+        String phone = matches.values().iterator().next();
+        openWhatsAppWithNumber(call, phone, message);
+    }
+
+    private void openWhatsAppWithNumber(PluginCall call, String phone, String message) {
+        try {
+            String digits = phone.replace("+", "");
+            if (digits.startsWith("01") && digits.length() == 11) {
+                digits = "88" + digits; // বাংলাদেশি লোকাল নম্বরের জন্য
+            }
+            String url = "https://api.whatsapp.com/send?phone=" + digits
+                + "&text=" + URLEncoder.encode(message, "UTF-8");
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "sendWhatsAppMessage", "Opened WhatsApp chat with message ready.");
+        } catch (Exception e) {
+            resolveError(call, "sendWhatsAppMessage", "Could not open WhatsApp: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void sendSMS(PluginCall call) {
+        String target = call.getString("contactOrPhone", "").trim();
+        String message = call.getString("message", "").trim();
+
+        if (target.matches("^[+\\d\\s-]{3,}$")) {
+            openSmsComposer(call, target.replaceAll("[^\\d+]", ""), message);
+            return;
+        }
+        if (!target.isEmpty()) {
+            if (getPermissionState("contacts") != PermissionState.GRANTED) {
+                requestPermissionForAlias("contacts", call, "contactsSmsCallback");
+                return;
+            }
+            Map<String, String> matches = findMatchingContacts(target);
+            if (matches == null || matches.isEmpty()) {
+                resolveError(call, "sendSMS", "Contact '" + target + "' not found.");
+                return;
+            }
+            if (matches.size() > 1) {
+                resolveMultipleContacts(call, "sendSMS", matches);
+                return;
+            }
+            openSmsComposer(call, matches.values().iterator().next(), message);
+            return;
+        }
+        openSmsComposer(call, "", message);
+    }
+
+    @PermissionCallback
+    private void contactsSmsCallback(PluginCall call) {
+        if (getPermissionState("contacts") == PermissionState.GRANTED) {
+            sendSMS(call);
+        } else {
+            resolveError(call, "sendSMS", "Contacts permission denied.");
+        }
+    }
+
+    private void openSmsComposer(PluginCall call, String phone, String message) {
+        try {
+            Intent intent = new Intent(Intent.ACTION_SENDTO, Uri.parse("smsto:" + phone));
+            intent.putExtra("sms_body", message);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "sendSMS", "Opened SMS app with your message ready.");
+        } catch (Exception e) {
+            resolveError(call, "sendSMS", "Failed to open SMS app: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void sendEmail(PluginCall call) {
+        String toEmail = call.getString("toEmail", "").trim();
+        String subject = call.getString("subject", "");
+        String body = call.getString("body", "");
+
+        try {
+            Intent intent = new Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:" + Uri.encode(toEmail)));
+            intent.putExtra(Intent.EXTRA_SUBJECT, subject);
+            intent.putExtra(Intent.EXTRA_TEXT, body);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "sendEmail", "Opened email app with subject and message ready.");
+        } catch (Exception e) {
+            resolveError(call, "sendEmail", "No email app found: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void sendVoiceMessage(PluginCall call) {
+        if (getPermissionState("audio") != PermissionState.GRANTED) {
+            requestPermissionForAlias("audio", call, "audioVoiceMsgCallback");
+            return;
+        }
+        showVoiceNoteRecorder(call);
+    }
+
+    @PermissionCallback
+    private void audioVoiceMsgCallback(PluginCall call) {
+        if (getPermissionState("audio") == PermissionState.GRANTED) {
+            showVoiceNoteRecorder(call);
+        } else {
+            resolveError(call, "sendVoiceMessage", "Microphone permission denied.");
+        }
+    }
+
+    private void showVoiceNoteRecorder(PluginCall call) {
+        String targetApp = call.getString("targetApp", "whatsapp").trim().toLowerCase();
+        if (getActivity() == null) {
+            resolveError(call, "sendVoiceMessage", "Activity unavailable.");
+            return;
+        }
+
+        getActivity().runOnUiThread(() -> {
+            try {
+                File outFile = new File(getContext().getCacheDir(), "maya_voice_note.m4a");
+                MediaRecorder recorder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
+                    ? new MediaRecorder(getContext())
+                    : new MediaRecorder();
+
+                recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+                recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+                recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+                recorder.setAudioEncodingBitRate(64000);
+                recorder.setAudioSamplingRate(44100);
+                recorder.setOutputFile(outFile.getAbsolutePath());
+                recorder.prepare();
+                recorder.start();
+
+                new AlertDialog.Builder(getActivity())
+                    .setTitle("🎙️ ভয়েস মেসেজ রেকর্ড হচ্ছে")
+                    .setMessage("আপনার মেসেজ বলুন। বলা শেষ হলে 'পাঠান' চাপুন।")
+                    .setCancelable(false)
+                    .setPositiveButton("পাঠান", (d, w) -> {
+                        try {
+                            recorder.stop();
+                        } catch (Exception ignored) {}
+                        recorder.release();
+                        shareAudioFile(call, outFile, targetApp);
+                    })
+                    .setNegativeButton("বাতিল", (d, w) -> {
+                        try {
+                            recorder.stop();
+                        } catch (Exception ignored) {}
+                        recorder.release();
+                        resolveError(call, "sendVoiceMessage", "Voice message cancelled by user.");
+                    })
+                    .show();
+            } catch (Exception e) {
+                resolveError(call, "sendVoiceMessage", "Could not start voice recorder: " + e.getMessage());
+            }
+        });
+    }
+
+    private void shareAudioFile(PluginCall call, File audioFile, String targetApp) {
+        try {
+            Uri uri = FileProvider.getUriForFile(
+                getContext(),
+                getContext().getPackageName() + ".fileprovider",
+                audioFile
+            );
+
+            Intent share = new Intent(Intent.ACTION_SEND);
+            share.setType("audio/mp4");
+            share.putExtra(Intent.EXTRA_STREAM, uri);
+            share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+
+            if ("whatsapp".equals(targetApp) && isPackageInstalled("com.whatsapp")) {
+                share.setPackage("com.whatsapp");
+            } else if ("telegram".equals(targetApp) && isPackageInstalled("org.telegram.messenger")) {
+                share.setPackage("org.telegram.messenger");
+            }
+
+            getContext().startActivity(Intent.createChooser(share, "ভয়েস মেসেজ পাঠান").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            resolveSuccess(call, "sendVoiceMessage", "Voice message recorded and opened share sheet.");
+        } catch (Exception e) {
+            resolveError(call, "sendVoiceMessage", "Failed sharing voice note: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void toggleFlashlight(PluginCall call) {
+        boolean enable = Boolean.TRUE.equals(call.getBoolean("enable", true));
+        try {
+            CameraManager cm = (CameraManager) getContext().getSystemService(Context.CAMERA_SERVICE);
+            if (cm == null) {
+                resolveError(call, "toggleFlashlight", "Camera service unavailable.");
+                return;
+            }
+            for (String id : cm.getCameraIdList()) {
+                Boolean hasFlash = cm.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+                if (Boolean.TRUE.equals(hasFlash)) {
+                    cm.setTorchMode(id, enable);
+                    resolveSuccess(call, "toggleFlashlight", enable ? "Torch turned on." : "Torch turned off.");
+                    return;
+                }
+            }
+            resolveError(call, "toggleFlashlight", "No flashlight found on this device.");
+        } catch (Exception e) {
+            resolveError(call, "toggleFlashlight", "Torch failed: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void setAlarm(PluginCall call) {
+        int hour = call.getInt("hour", 7);
+        int minute = call.getInt("minute", 0);
+        String label = call.getString("label", "Maya Alarm");
+
+        try {
+            Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM);
+            intent.putExtra(AlarmClock.EXTRA_HOUR, hour);
+            intent.putExtra(AlarmClock.EXTRA_MINUTES, minute);
+            intent.putExtra(AlarmClock.EXTRA_MESSAGE, label);
+            intent.putExtra(AlarmClock.EXTRA_SKIP_UI, false);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "setAlarm", "Alarm set for " + hour + ":" + String.format("%02d", minute));
+        } catch (Exception e) {
+            resolveError(call, "setAlarm", "Failed to set alarm: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void readNotifications(PluginCall call) {
+        String enabled = Settings.Secure.getString(
+            getContext().getContentResolver(),
+            "enabled_notification_listeners"
+        );
+        boolean isEnabled = enabled != null && enabled.contains(getContext().getPackageName());
+        if (!isEnabled) {
+            resolveError(
+                call,
+                "readNotifications",
+                "Notification access is not enabled. Ask the user to enable it inside Maya Settings."
+            );
+            return;
+        }
+
+        List<MayaNotificationService.NotifItem> items = MayaNotificationService.getRecentNotifications();
+        JSArray arr = new JSArray();
+        for (MayaNotificationService.NotifItem item : items) {
+            JSObject o = new JSObject();
+            o.put("app", item.app);
+            o.put("title", item.title);
+            o.put("text", item.text);
+            o.put("time", item.time);
+            arr.put(o);
+        }
+
+        JSObject ret = new JSObject();
+        ret.put("success", true);
+        ret.put("action", "readNotifications");
+        ret.put("message", items.isEmpty() ? "No new notifications." : "Found " + items.size() + " notifications.");
+        ret.put("notifications", arr);
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void openNotificationSettings(PluginCall call) {
+        try {
+            Intent intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "openNotificationSettings", "Opened Notification Listener settings.");
+        } catch (Exception e) {
+            resolveError(call, "openNotificationSettings", "Could not open settings: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void toggleFloatingBubble(PluginCall call) {
+        boolean enable = Boolean.TRUE.equals(call.getBoolean("enable", true));
+        Intent svc = new Intent(getContext(), MayaFloatingService.class);
+
+        if (!enable) {
+            getContext().stopService(svc);
+            resolveSuccess(call, "toggleFloatingBubble", "Floating Maya button turned off.");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && !Settings.canDrawOverlays(getContext())) {
+            try {
+                Intent perm = new Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:" + getContext().getPackageName())
+                );
+                perm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                getContext().startActivity(perm);
+                resolveError(
+                    call,
+                    "toggleFloatingBubble",
+                    "Please allow 'Display over other apps' permission for Maya AI, then tap turn on again."
+                );
+            } catch (Exception e) {
+                resolveError(call, "toggleFloatingBubble", "Overlay permission needed: " + e.getMessage());
+            }
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getContext().startForegroundService(svc);
+        } else {
+            getContext().startService(svc);
+        }
+        resolveSuccess(call, "toggleFloatingBubble", "Floating Maya button enabled!");
+    }
+
+    private Map<String, String> findMatchingContacts(String queryName) {
         Map<String, String> matches = new LinkedHashMap<>();
+        ContentResolver cr = getContext().getContentResolver();
         Cursor cursor = null;
         try {
-            String selection = ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?";
-            String[] selectionArgs = new String[]{ "%" + queryName + "%" };
             cursor = cr.query(
                 ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
                 new String[]{
                     ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
                     ContactsContract.CommonDataKinds.Phone.NUMBER
                 },
-                selection,
-                selectionArgs,
+                ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ?",
+                new String[]{ "%" + queryName + "%" },
                 ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC"
             );
-
             if (cursor != null) {
                 int nameIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME);
                 int numIdx = cursor.getColumnIndex(ContactsContract.CommonDataKinds.Phone.NUMBER);
@@ -190,25 +580,15 @@ public class MayaNativePlugin extends Plugin {
                     }
                 }
             }
+            return matches;
         } catch (Exception e) {
-            resolveError(call, "callContact", "Failed reading contacts: " + e.getMessage());
-            return;
+            return null;
         } finally {
             if (cursor != null) cursor.close();
         }
+    }
 
-        if (matches.isEmpty()) {
-            resolveError(call, "callContact", "No contact found matching '" + queryName + "'.");
-            return;
-        }
-
-        if (matches.size() == 1) {
-            Map.Entry<String, String> entry = matches.entrySet().iterator().next();
-            startPhoneIntent(call, "callContact", entry.getValue(), entry.getKey());
-            return;
-        }
-
-        // একাধিক কন্টাক্ট পাওয়া গেলে অনুমান না করে Gemini-কে লিস্ট পাঠানো
+    private void resolveMultipleContacts(PluginCall call, String action, Map<String, String> matches) {
         JSArray arr = new JSArray();
         for (Map.Entry<String, String> entry : matches.entrySet()) {
             JSObject c = new JSObject();
@@ -216,11 +596,10 @@ public class MayaNativePlugin extends Plugin {
             c.put("phone", entry.getValue());
             arr.put(c);
         }
-
         JSObject ret = new JSObject();
         ret.put("success", false);
-        ret.put("action", "callContact");
-        ret.put("error", "Multiple matching contacts found. Ask the user which one to call.");
+        ret.put("action", action);
+        ret.put("error", "Multiple matching contacts found. Ask the user which one.");
         ret.put("contacts", arr);
         call.resolve(ret);
     }
@@ -236,14 +615,18 @@ public class MayaNativePlugin extends Plugin {
             intent.setData(Uri.parse("tel:" + number));
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             getContext().startActivity(intent);
-
-            resolveSuccess(
-                call,
-                action,
-                (hasCallPerm ? "Calling " : "Opened dialer for ") + label
-            );
+            resolveSuccess(call, action, (hasCallPerm ? "Calling " : "Opened dialer for ") + label);
         } catch (Exception e) {
             resolveError(call, action, "Could not start call: " + e.getMessage());
+        }
+    }
+
+    private boolean isPackageInstalled(String pkg) {
+        try {
+            getContext().getPackageManager().getPackageInfo(pkg, 0);
+            return true;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -256,8 +639,7 @@ public class MayaNativePlugin extends Plugin {
                 getContext().startActivity(launchIntent);
                 return true;
             }
-        } catch (Exception ignored) {
-        }
+        } catch (Exception ignored) {}
         return false;
     }
 
