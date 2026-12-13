@@ -3,7 +3,7 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { AssistantState, PersonalityMode } from "../config/apiConfig";
 import type { AudioEngine } from "../audio/audioEngine";
-import { loadAvatarMedia } from "../utils/avatarStorage";
+import { loadAvatarMedia, type AvatarMediaKey } from "../utils/avatarStorage";
 
 interface RealisticAvatarProps {
   assistantState: AssistantState;
@@ -18,6 +18,19 @@ const MODE_COLORS: Record<PersonalityMode, number> = {
   friendly: 0x00e5a3
 };
 
+async function checkStaticVideo(path: string): Promise<string | null> {
+  try {
+    const res = await fetch(path, { method: "HEAD" });
+    const ct = res.headers.get("content-type") || "";
+    if (res.ok && ct.startsWith("video/")) {
+      return path;
+    }
+  } catch {
+    // static file absent
+  }
+  return null;
+}
+
 export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
   assistantState,
   mode,
@@ -26,9 +39,11 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
 }) => {
   const mountRef = useRef<HTMLDivElement | null>(null);
   const idleVideoRef = useRef<HTMLVideoElement | null>(null);
+  const listenVideoRef = useRef<HTMLVideoElement | null>(null);
   const speakVideoRef = useRef<HTMLVideoElement | null>(null);
 
   const [idleVideoUrl, setIdleVideoUrl] = useState<string | null>(null);
+  const [listenVideoUrl, setListenVideoUrl] = useState<string | null>(null);
   const [speakVideoUrl, setSpeakVideoUrl] = useState<string | null>(null);
   const [customGlbUrl, setCustomGlbUrl] = useState<string | null>(null);
 
@@ -37,17 +52,29 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
   stateRef.current = assistantState;
   modeRef.current = mode;
 
-  // IndexedDB থেকে কাস্টম ভিডিও বা 3D মডেল লোড করা
+  // ১. ফোনের IndexedDB বা public/avatars/ থেকে রিয়েলিস্টিক ভিডিও/মডেল লোড
   useEffect(() => {
     let active = true;
     const urlsToRevoke: string[] = [];
 
     async function loadMedia() {
-      const [idleBlob, speakBlob, glbBlob] = await Promise.all([
+      const [idleBlob, listenBlob, speakBlob, glbBlob] = await Promise.all([
         loadAvatarMedia("idleVideo"),
+        loadAvatarMedia("listeningVideo" as AvatarMediaKey),
         loadAvatarMedia("speakingVideo"),
         loadAvatarMedia("customGlb")
       ]);
+      if (!active) return;
+
+      const staticIdle = !idleBlob
+        ? await checkStaticVideo("./avatars/idle.mp4")
+        : null;
+      const staticListen = !listenBlob
+        ? await checkStaticVideo("./avatars/listening.mp4")
+        : null;
+      const staticSpeak = !speakBlob
+        ? await checkStaticVideo("./avatars/speaking.mp4")
+        : null;
       if (!active) return;
 
       if (idleBlob) {
@@ -55,7 +82,15 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         urlsToRevoke.push(u);
         setIdleVideoUrl(u);
       } else {
-        setIdleVideoUrl(null);
+        setIdleVideoUrl(staticIdle);
+      }
+
+      if (listenBlob) {
+        const u = URL.createObjectURL(listenBlob);
+        urlsToRevoke.push(u);
+        setListenVideoUrl(u);
+      } else {
+        setListenVideoUrl(staticListen);
       }
 
       if (speakBlob) {
@@ -63,7 +98,7 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         urlsToRevoke.push(u);
         setSpeakVideoUrl(u);
       } else {
-        setSpeakVideoUrl(null);
+        setSpeakVideoUrl(staticSpeak);
       }
 
       if (glbBlob) {
@@ -82,16 +117,16 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
     };
   }, [mediaVersion]);
 
-  const hasVideoMode = Boolean(idleVideoUrl || speakVideoUrl);
+  const hasVideoMode = Boolean(idleVideoUrl || listenVideoUrl || speakVideoUrl);
 
-  // ভিডিও প্লেব্যাক নিয়ন্ত্রণ
   useEffect(() => {
     if (!hasVideoMode) return;
     idleVideoRef.current?.play().catch(() => {});
+    listenVideoRef.current?.play().catch(() => {});
     speakVideoRef.current?.play().catch(() => {});
-  }, [hasVideoMode, idleVideoUrl, speakVideoUrl, assistantState]);
+  }, [hasVideoMode, idleVideoUrl, listenVideoUrl, speakVideoUrl, assistantState]);
 
-  // Three.js 3D অবতার ইঞ্জিন (ভিডিও না থাকলে বা 3D .glb দিলে চলবে)
+  // ২. Three.js 3D অবতার ইঞ্জিন (ভিডিও না থাকলে বা 3D .glb দিলে চলবে)
   useEffect(() => {
     if (hasVideoMode || !mountRef.current) return;
     const container = mountRef.current;
@@ -112,7 +147,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
     container.innerHTML = "";
     container.appendChild(renderer.domElement);
 
-    // আলোকসজ্জা
     const ambient = new THREE.AmbientLight(0xffffff, 1.15);
     scene.add(ambient);
 
@@ -128,7 +162,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
     frontGlow.position.set(1.5, 1.2, 2.2);
     scene.add(frontGlow);
 
-    // পায়ের নিচের হলোগ্রাফিক JARVIS রিং
     const ringMat = new THREE.MeshBasicMaterial({
       color: MODE_COLORS[modeRef.current],
       transparent: true,
@@ -150,7 +183,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
     ring2.position.y = 0.04;
     scene.add(ring2);
 
-    // ভাসমান সাইবার পার্টিকেল
     const pCount = 70;
     const pGeo = new THREE.BufferGeometry();
     const pPos = new Float32Array(pCount * 3);
@@ -169,14 +201,12 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
     const particles = new THREE.Points(pGeo, pMat);
     scene.add(particles);
 
-    // রুট গ্রুপ
     const avatarGroup = new THREE.Group();
     scene.add(avatarGroup);
 
     let customMixer: THREE.AnimationMixer | null = null;
-    let morphMeshes: THREE.Mesh[] = [];
+    const morphMeshes: THREE.Mesh[] = [];
 
-    // প্রসিডিউরাল 3D মেয়ে মডেল পার্টস
     let torsoGroup: THREE.Group | null = null;
     let headGroup: THREE.Group | null = null;
     let leftArmGroup: THREE.Group | null = null;
@@ -226,7 +256,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         (err) => console.error("[Avatar] Custom GLB load error:", err)
       );
     } else {
-      // বিল্ট-ইন 3D সাইবার-হিউম্যানয়েড মেয়ে মডেল
       const skinMat = new THREE.MeshStandardMaterial({
         color: 0xf7cbb2,
         roughness: 0.48,
@@ -246,7 +275,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         color: MODE_COLORS[modeRef.current]
       });
 
-      // পা (বাম ও ডান)
       const legGeo = new THREE.CapsuleGeometry(0.068, 0.72, 8, 16);
       const bootGeo = new THREE.CylinderGeometry(0.078, 0.068, 0.36, 16);
 
@@ -266,7 +294,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       rightBoot.position.set(0.12, 0.19, 0);
       avatarGroup.add(rightBoot);
 
-      // কোমর ও ড্রেস
       const skirt = new THREE.Mesh(
         new THREE.CylinderGeometry(0.15, 0.27, 0.38, 24),
         suitMat
@@ -274,7 +301,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       skirt.position.set(0, 0.96, 0);
       avatarGroup.add(skirt);
 
-      // বডি (Torso)
       torsoGroup = new THREE.Group();
       torsoGroup.position.set(0, 1.15, 0);
       avatarGroup.add(torsoGroup);
@@ -286,7 +312,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       torso.position.y = 0.22;
       torsoGroup.add(torso);
 
-      // বুকের JARVIS এনার্জি কোর
       const coreRing = new THREE.Mesh(
         new THREE.TorusGeometry(0.055, 0.012, 10, 28),
         chestCoreMat
@@ -294,7 +319,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       coreRing.position.set(0, 0.31, 0.17);
       torsoGroup.add(coreRing);
 
-      // গলা ও মাথা
       const neck = new THREE.Mesh(
         new THREE.CylinderGeometry(0.052, 0.058, 0.14, 16),
         skinMat
@@ -313,7 +337,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       head.scale.set(0.92, 1.08, 0.96);
       headGroup.add(head);
 
-      // চুল (টপ + পেছনের লম্বা চুল)
       const hairCap = new THREE.Mesh(
         new THREE.SphereGeometry(0.175, 24, 24, 0, Math.PI * 2, 0, Math.PI * 0.62),
         hairMat
@@ -330,7 +353,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       hairBack.scale.set(1.05, 1, 0.65);
       headGroup.add(hairBack);
 
-      // চোখ
       const eyeWhiteMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
       const irisMat = new THREE.MeshBasicMaterial({ color: 0x162a54 });
 
@@ -361,7 +383,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         else rightEyelid = lid;
       });
 
-      // ঠোঁট (Lip-sync)
       mouthMesh = new THREE.Mesh(
         new THREE.SphereGeometry(0.032, 16, 12),
         new THREE.MeshBasicMaterial({ color: 0xc94a6a })
@@ -370,7 +391,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       mouthMesh.scale.set(1.2, 0.28, 0.4);
       headGroup.add(mouthMesh);
 
-      // বাম ও ডান হাত (Arm + Forearm)
       const upperArmGeo = new THREE.CapsuleGeometry(0.042, 0.24, 8, 12);
       const forearmGeo = new THREE.CapsuleGeometry(0.034, 0.23, 8, 12);
       const handGeo = new THREE.SphereGeometry(0.042, 12, 12);
@@ -420,7 +440,6 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       const curState = stateRef.current;
       const themeHex = MODE_COLORS[modeRef.current];
 
-      // থিম কালার আপডেট
       rimLight.color.setHex(themeHex);
       frontGlow.color.setHex(themeHex);
       ringMat.color.setHex(themeHex);
@@ -428,23 +447,17 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       pMat.color.setHex(themeHex);
       if (chestCoreMat) chestCoreMat.color.setHex(themeHex);
 
-      // অডিও লেভেল নেওয়া
       const outLvl = audioEngine.getOutputLevel();
       const micLvl = audioEngine.getMicLevel();
       const speakingNow = curState === "SPEAKING" || outLvl > 0.04;
 
-      // রিং ও পার্টিকেল অ্যানিমেশন
       ring1.rotation.z += dt * (speakingNow ? 1.1 : 0.35);
       ring2.rotation.z -= dt * (curState === "LISTENING" ? 1.4 : 0.55);
-      const pulseScale = 1 + outLvl * 0.16 + micLvl * 0.12;
-      ring1.scale.setScalar(pulseScale);
+      ring1.scale.setScalar(1 + outLvl * 0.16 + micLvl * 0.12);
       particles.rotation.y += dt * 0.12;
 
-      if (customMixer) {
-        customMixer.update(dt);
-      }
+      if (customMixer) customMixer.update(dt);
 
-      // কাস্টম GLB মরফ টার্গেট লিপ-সিঙ্ক
       if (morphMeshes.length > 0) {
         const mouthWeight = speakingNow ? Math.min(1, 0.15 + outLvl * 1.3) : 0;
         for (const m of morphMeshes) {
@@ -461,12 +474,10 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         }
       }
 
-      // বিল্ট-ইন 3D অবতার অঙ্গভঙ্গি ও লিপ-সিঙ্ক
       if (torsoGroup && headGroup) {
         torsoGroup.position.y = 1.15 + Math.sin(t * 2.2) * 0.015;
         avatarGroup.rotation.y = Math.sin(t * 0.6) * 0.06;
 
-        // চোখ পিটপিট (Blink)
         const blinkCycle = t % 4.2;
         const blinkScale = blinkCycle > 4.02 ? 0.95 : 0.02;
         if (leftEyelid && rightEyelid) {
@@ -478,46 +489,23 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
           const talkAmt = Math.max(0.25, outLvl);
           headGroup.rotation.y = Math.sin(t * 3.1) * 0.09;
           headGroup.rotation.z = Math.sin(t * 2.2) * 0.05;
-          if (mouthMesh) {
-            mouthMesh.scale.y = 0.25 + talkAmt * 1.1;
-          }
+          if (mouthMesh) mouthMesh.scale.y = 0.25 + talkAmt * 1.1;
           if (rightArmGroup && rightForearm && leftArmGroup && leftForearm) {
             rightArmGroup.rotation.z = -0.18 - Math.sin(t * 2.4) * 0.14;
             rightArmGroup.rotation.x = -0.35 - Math.sin(t * 2.8) * 0.22;
             rightForearm.rotation.x = -0.85 - Math.cos(t * 3.2) * 0.3;
-
             leftArmGroup.rotation.z = 0.16 + Math.cos(t * 2.1) * 0.1;
             leftArmGroup.rotation.x = -0.22 - Math.cos(t * 2.5) * 0.15;
             leftForearm.rotation.x = -0.55 - Math.sin(t * 2.6) * 0.2;
           }
         } else if (curState === "LISTENING") {
-          headGroup.rotation.z = THREE.MathUtils.lerp(
-            headGroup.rotation.z,
-            0.09,
-            0.08
-          );
-          headGroup.rotation.y = THREE.MathUtils.lerp(
-            headGroup.rotation.y,
-            0,
-            0.08
-          );
+          headGroup.rotation.z = THREE.MathUtils.lerp(headGroup.rotation.z, 0.09, 0.08);
+          headGroup.rotation.y = THREE.MathUtils.lerp(headGroup.rotation.y, 0, 0.08);
           if (mouthMesh) mouthMesh.scale.y = 0.22;
           if (rightArmGroup && rightForearm && leftArmGroup && leftForearm) {
-            rightArmGroup.rotation.z = THREE.MathUtils.lerp(
-              rightArmGroup.rotation.z,
-              -0.12,
-              0.08
-            );
-            rightArmGroup.rotation.x = THREE.MathUtils.lerp(
-              rightArmGroup.rotation.x,
-              -0.15,
-              0.08
-            );
-            rightForearm.rotation.x = THREE.MathUtils.lerp(
-              rightForearm.rotation.x,
-              -0.35,
-              0.08
-            );
+            rightArmGroup.rotation.z = THREE.MathUtils.lerp(rightArmGroup.rotation.z, -0.12, 0.08);
+            rightArmGroup.rotation.x = THREE.MathUtils.lerp(rightArmGroup.rotation.x, -0.15, 0.08);
+            rightForearm.rotation.x = THREE.MathUtils.lerp(rightForearm.rotation.x, -0.35, 0.08);
             leftArmGroup.rotation.z = 0.12;
             leftArmGroup.rotation.x = -0.1;
             leftForearm.rotation.x = -0.25;
@@ -566,11 +554,14 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
       ? "border-emerald-400/45 shadow-[0_0_45px_rgba(0,229,163,0.28)]"
       : "border-cyan-400/45 shadow-[0_0_45px_rgba(0,240,255,0.28)]";
 
-  const isSpeakingState = assistantState === "SPEAKING";
+  const showSpeak =
+    assistantState === "SPEAKING" && Boolean(speakVideoUrl);
+  const showListen =
+    !showSpeak && assistantState === "LISTENING" && Boolean(listenVideoUrl);
+  const showIdle = !showSpeak && !showListen;
 
   return (
     <div className="relative w-full max-w-[340px] h-[48vh] min-h-[280px] flex items-center justify-center">
-      {/* বাইরের হলোগ্রাফিক JARVIS রিং */}
       <div
         className={`absolute w-[90%] aspect-square rounded-full border border-dashed pointer-events-none animate-spin-slow ${
           mode === "girlfriend"
@@ -590,34 +581,17 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
         } ${assistantState === "LISTENING" ? "opacity-95" : "opacity-45"}`}
       />
 
-      {/* প্রেমিকা মোডে হার্ট পার্টিকেল */}
       {mode === "girlfriend" && (
         <div className="absolute inset-0 pointer-events-none overflow-hidden">
-          <span
-            className="absolute left-[14%] bottom-[25%] text-sm animate-float-heart"
-            style={{ animationDelay: "0s" }}
-          >
-            💖
-          </span>
-          <span
-            className="absolute right-[15%] bottom-[32%] text-sm animate-float-heart"
-            style={{ animationDelay: "1.4s" }}
-          >
-            💕
-          </span>
-          <span
-            className="absolute left-[24%] bottom-[52%] text-xs animate-float-heart"
-            style={{ animationDelay: "2.3s" }}
-          >
-            ✨
-          </span>
+          <span className="absolute left-[14%] bottom-[25%] text-sm animate-float-heart" style={{ animationDelay: "0s" }}>💖</span>
+          <span className="absolute right-[15%] bottom-[32%] text-sm animate-float-heart" style={{ animationDelay: "1.4s" }}>💕</span>
+          <span className="absolute left-[24%] bottom-[52%] text-xs animate-float-heart" style={{ animationDelay: "2.3s" }}>✨</span>
         </div>
       )}
 
-      {/* যদি ইউজার রিয়েলিস্টিক ভিডিও আপলোড করে থাকে */}
       {hasVideoMode ? (
         <div
-          className={`relative w-[240px] h-[320px] rounded-[32px] overflow-hidden border-2 bg-slate-950/80 transition-all duration-500 ${accentBorder}`}
+          className={`relative w-[245px] h-[325px] rounded-[34px] overflow-hidden border-2 bg-slate-950/85 transition-all duration-500 ${accentBorder}`}
         >
           {idleVideoUrl && (
             <video
@@ -628,7 +602,20 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
               playsInline
               autoPlay
               className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
-                isSpeakingState && speakVideoUrl ? "opacity-0" : "opacity-100"
+                showIdle ? "opacity-100" : "opacity-0"
+              }`}
+            />
+          )}
+          {listenVideoUrl && (
+            <video
+              ref={listenVideoRef}
+              src={listenVideoUrl}
+              loop
+              muted
+              playsInline
+              autoPlay
+              className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
+                showListen ? "opacity-100" : "opacity-0"
               }`}
             />
           )}
@@ -641,14 +628,13 @@ export const RealisticAvatar: React.FC<RealisticAvatarProps> = ({
               playsInline
               autoPlay
               className={`absolute inset-0 w-full h-full object-cover transition-opacity duration-300 ${
-                isSpeakingState || !idleVideoUrl ? "opacity-100" : "opacity-0"
+                showSpeak ? "opacity-100" : "opacity-0"
               }`}
             />
           )}
           <div className="absolute inset-0 bg-gradient-to-t from-[#040814]/70 via-transparent to-transparent pointer-events-none" />
         </div>
       ) : (
-        /* বিল্ট-ইন 3D অবতার ক্যানভাস */
         <div ref={mountRef} className="relative z-10 w-full h-full" />
       )}
     </div>
