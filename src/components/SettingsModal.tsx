@@ -5,17 +5,18 @@ import {
   Upload,
   RotateCcw,
   KeyRound,
-  Bell,
   Sparkles,
-  Trash2
+  Trash2,
+  Globe
 } from "lucide-react";
 import { getEffectiveConfig, saveConfigToStorage } from "../config/apiConfig";
 import { clearAllAvatarMedia, saveAvatarMedia } from "../utils/avatarStorage";
+import { setFloatingBubbleEnabled } from "../services/deviceBridge";
 import {
-  openNotificationPermissionSettings,
-  setFloatingBubbleEnabled
-} from "../services/deviceBridge";
-import { clearMemories, getMemories } from "../services/memoryService";
+  clearMemories,
+  getMemories,
+  type MemoryItem
+} from "../services/memoryService";
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -34,7 +35,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [model, setModel] = useState("");
   const [voiceName, setVoiceName] = useState("Aoede");
   const [macroUrl, setMacroUrl] = useState("");
-  const [memoryCount, setMemoryCount] = useState(0);
+  const [googleSearch, setGoogleSearch] = useState(false);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   useEffect(() => {
@@ -44,7 +46,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setModel(cfg.geminiLiveModel);
     setVoiceName(cfg.voiceName);
     setMacroUrl(cfg.macrodroidWebhook);
-    setMemoryCount(getMemories().length);
+    setGoogleSearch(cfg.googleSearchEnabled);
+    setMemories(getMemories());
     setStatusMsg(null);
   }, [isOpen]);
 
@@ -55,7 +58,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       geminiApiKey: apiKey,
       geminiLiveModel: model,
       voiceName,
-      macrodroidWebhook: macroUrl
+      macrodroidWebhook: macroUrl,
+      googleSearchEnabled: googleSearch
     });
     setStatusMsg("✅ সেটিংস সেভ হয়েছে!");
     setTimeout(() => onClose(), 500);
@@ -75,23 +79,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     const res = await setFloatingBubbleEnabled(enable);
     setStatusMsg(
       res.success
-        ? `✅ ${res.message || "ফ্লোটিং বাবল আপডেট হয়েছে"}`
+        ? `✅ ${res.message || "ফ্লোটিং বাটন আপডেট হয়েছে"}`
         : `⚠️ ${res.error || "অনুমতি প্রয়োজন"}`
-    );
-  };
-
-  const handleNotifSettings = async () => {
-    const res = await openNotificationPermissionSettings();
-    setStatusMsg(
-      res.success
-        ? "✅ নোটিফিকেশন সেটিংস খোলা হয়েছে—ওখান থেকে Maya AI অন করে দিন।"
-        : `⚠️ ${res.error}`
     );
   };
 
   const handleClearMemory = () => {
     clearMemories();
-    setMemoryCount(0);
+    setMemories([]);
     setStatusMsg("🧹 মায়ার সব সেভ করা মেমোরি মুছে ফেলা হয়েছে।");
   };
 
@@ -173,6 +168,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
+          {/* Google লাইভ সার্চ টগল */}
+          <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#050c1f] px-3 py-2.5 cursor-pointer">
+            <span className="flex items-center gap-2 text-slate-200">
+              <Globe className="w-4 h-4 text-sky-400" />
+              <span>Google লাইভ সার্চ (পরীক্ষামূলক)</span>
+            </span>
+            <input
+              type="checkbox"
+              checked={googleSearch}
+              onChange={(e) => setGoogleSearch(e.target.checked)}
+              className="w-4 h-4 accent-cyan-400"
+            />
+          </label>
+
           <div>
             <label className="block text-slate-300 mb-1">
               MacroDroid Webhook URL (ঐচ্ছিক)
@@ -194,10 +203,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>Test Speaker (440Hz টোন বাজান)</span>
           </button>
 
-          {/* স্মার্ট Android ফিচার ও মেমোরি */}
+          {/* ভাসমান বাটন ও মেমোরি */}
           <div className="rounded-xl border border-slate-800 bg-[#050c1f] p-3 space-y-2">
             <span className="block font-semibold text-slate-200">
-              ⚡ স্মার্ট Android কন্ট্রোল ও মেমোরি
+              ⚡ স্মার্ট বাটন ও মেমোরি
             </span>
 
             <div className="grid grid-cols-2 gap-2">
@@ -215,23 +224,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               </button>
             </div>
 
-            <button
-              onClick={() => void handleNotifSettings()}
-              className="w-full flex items-center justify-center gap-1.5 rounded-lg bg-purple-500/15 border border-purple-500/40 py-2 text-purple-200 font-medium"
-            >
-              <Bell className="w-3.5 h-3.5" /> মেসেজ/নোটিফিকেশন পড়ার অনুমতি দিন
-            </button>
-
-            <div className="flex items-center justify-between pt-1 border-t border-slate-800/80">
-              <span className="text-slate-400">
-                সেভ করা মেমোরি: <b className="text-slate-200">{memoryCount}</b>টি
-              </span>
-              <button
-                onClick={handleClearMemory}
-                className="flex items-center gap-1 text-rose-300 hover:underline"
-              >
-                <Trash2 className="w-3.5 h-3.5" /> মেমোরি মুছুন
-              </button>
+            <div className="pt-1 border-t border-slate-800/80 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-slate-400">
+                  সেভ করা মেমোরি: <b className="text-slate-200">{memories.length}</b>টি
+                </span>
+                <button
+                  onClick={handleClearMemory}
+                  className="flex items-center gap-1 text-rose-300 hover:underline"
+                >
+                  <Trash2 className="w-3.5 h-3.5" /> মেমোরি মুছুন
+                </button>
+              </div>
+              {memories.length > 0 && (
+                <div className="max-h-20 overflow-y-auto space-y-1 text-[11px] text-slate-300 bg-slate-950/60 rounded-lg p-2">
+                  {memories.slice(0, 6).map((m) => (
+                    <div key={m.id}>• {m.fact}</div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
 
