@@ -7,11 +7,17 @@ import {
   KeyRound,
   Sparkles,
   Trash2,
-  Globe
+  Globe,
+  FolderOpen,
+  FolderGit2
 } from "lucide-react";
 import { getEffectiveConfig, saveConfigToStorage } from "../config/apiConfig";
 import { clearAllAvatarMedia, saveAvatarMedia } from "../utils/avatarStorage";
-import { setFloatingBubbleEnabled } from "../services/deviceBridge";
+import {
+  getLocalProjectFolderInfo,
+  pickLocalProjectFolder,
+  setFloatingBubbleEnabled
+} from "../services/deviceBridge";
 import {
   clearMemories,
   getMemories,
@@ -23,19 +29,25 @@ interface SettingsModalProps {
   onClose: () => void;
   onTestSpeaker: () => Promise<void>;
   onMediaChanged: () => void;
+  onFolderChanged?: (folderName: string) => void;
 }
 
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
   onTestSpeaker,
-  onMediaChanged
+  onMediaChanged,
+  onFolderChanged
 }) => {
   const [apiKey, setApiKey] = useState("");
   const [model, setModel] = useState("");
   const [voiceName, setVoiceName] = useState("Aoede");
+  const [githubRepo, setGithubRepo] = useState("");
+  const [githubBranch, setGithubBranch] = useState("main");
+  const [githubToken, setGithubToken] = useState("");
   const [macroUrl, setMacroUrl] = useState("");
   const [googleSearch, setGoogleSearch] = useState(false);
+  const [folderName, setFolderName] = useState<string>("");
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
@@ -45,10 +57,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setApiKey(cfg.geminiApiKey);
     setModel(cfg.geminiLiveModel);
     setVoiceName(cfg.voiceName);
+    setGithubRepo(cfg.githubRepo);
+    setGithubBranch(cfg.githubBranch || "main");
+    setGithubToken(cfg.githubToken);
     setMacroUrl(cfg.macrodroidWebhook);
     setGoogleSearch(cfg.googleSearchEnabled);
     setMemories(getMemories());
     setStatusMsg(null);
+
+    void getLocalProjectFolderInfo().then((info) => {
+      if (info.hasFolder && info.folderName) {
+        setFolderName(info.folderName);
+      } else {
+        setFolderName("");
+      }
+    });
   }, [isOpen]);
 
   if (!isOpen) return null;
@@ -58,11 +81,26 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       geminiApiKey: apiKey,
       geminiLiveModel: model,
       voiceName,
+      githubRepo,
+      githubBranch,
+      githubToken,
       macrodroidWebhook: macroUrl,
       googleSearchEnabled: googleSearch
     });
     setStatusMsg("✅ সেটিংস সেভ হয়েছে!");
     setTimeout(() => onClose(), 500);
+  };
+
+  const handlePickFolder = async () => {
+    const res = await pickLocalProjectFolder();
+    if (res.success) {
+      const name = res.folderName || "Selected Folder";
+      setFolderName(name);
+      onFolderChanged?.(name);
+      setStatusMsg(`✅ প্রজেক্ট ফোল্ডার যুক্ত হয়েছে: ${name}`);
+    } else {
+      setStatusMsg(`⚠️ ${res.error || "ফোল্ডার বাছাই করা যায়নি"}`);
+    }
   };
 
   const handleSpeakerTest = async () => {
@@ -168,7 +206,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* Google লাইভ সার্চ টগল */}
+          {/* 💻 পার্সোনাল ডেভেলপার সেটআপ (ফোল্ডার ও GitHub) */}
+          <div className="rounded-xl border border-emerald-500/35 bg-[#04141d] p-3 space-y-2">
+            <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
+              <FolderGit2 className="w-4 h-4" />
+              <span>পার্সোনাল ডেভেলপার সেটআপ (কোড এডিট ও সেভ)</span>
+            </div>
+
+            <button
+              onClick={() => void handlePickFolder()}
+              className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500/20 border border-emerald-400/50 py-2 text-emerald-200 font-semibold active:scale-95 transition"
+            >
+              <FolderOpen className="w-4 h-4" />
+              <span>
+                {folderName
+                  ? `📁 ফোল্ডার: ${folderName} (বদলান)`
+                  : "📁 ফোনের প্রজেক্ট ফোল্ডার বাছাই করুন"}
+              </span>
+            </button>
+
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <div className="col-span-2">
+                <label className="block text-slate-400 mb-1">
+                  GitHub Repo (যেমন: Nadiya2121/maya-ai)
+                </label>
+                <input
+                  type="text"
+                  value={githubRepo}
+                  onChange={(e) => setGithubRepo(e.target.value)}
+                  placeholder="username/repo-name"
+                  className="w-full rounded-lg bg-[#040a18] border border-slate-700 px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-400"
+                />
+              </div>
+              <div>
+                <label className="block text-slate-400 mb-1">Branch</label>
+                <input
+                  type="text"
+                  value={githubBranch}
+                  onChange={(e) => setGithubBranch(e.target.value)}
+                  placeholder="main"
+                  className="w-full rounded-lg bg-[#040a18] border border-slate-700 px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-400"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">
+                GitHub Token (ফোনেই নিরাপদ থাকবে)
+              </label>
+              <input
+                type="password"
+                value={githubToken}
+                onChange={(e) => setGithubToken(e.target.value)}
+                placeholder="ghp_... বা github_pat_..."
+                className="w-full rounded-lg bg-[#040a18] border border-slate-700 px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-400"
+              />
+            </div>
+          </div>
+
           <label className="flex items-center justify-between rounded-xl border border-slate-800 bg-[#050c1f] px-3 py-2.5 cursor-pointer">
             <span className="flex items-center gap-2 text-slate-200">
               <Globe className="w-4 h-4 text-sky-400" />
@@ -203,7 +298,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <span>Test Speaker (440Hz টোন বাজান)</span>
           </button>
 
-          {/* ভাসমান বাটন ও মেমোরি */}
           <div className="rounded-xl border border-slate-800 bg-[#050c1f] p-3 space-y-2">
             <span className="block font-semibold text-slate-200">
               ⚡ স্মার্ট বাটন ও মেমোরি
@@ -246,7 +340,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* ৩-ধাপের রিয়েলিস্টিক ভিডিও / 3D মডেল */}
           <div className="rounded-xl border border-slate-800 bg-[#050c1f] p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-200">
