@@ -129,7 +129,7 @@ export default function App() {
           mayaTurnDoneRef.current = false;
           setAssistantState("LISTENING");
           setStatusMessage(
-            "🎙️ লাইভ সংযুক্ত! কথা বলো বা প্রজেক্ট কোড এডিটের নির্দেশ দাও"
+            "🎙️ লাইভ সংযুক্ত! এখন কথা বলো বা প্রজেক্টের কাজ দাও"
           );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
@@ -288,7 +288,7 @@ export default function App() {
     if (res.success && res.folderName) {
       setActiveFolder(res.folderName);
       setStatusMessage(
-        `📁 প্রজেক্ট ফোল্ডার যুক্ত হয়েছে: ${res.folderName} — এখন মায়াকে বলো বাগ খুঁজতে বা কোড এডিট করতে!`
+        `📁 ফোল্ডার যুক্ত: ${res.folderName} — নতুন কল শুরু করলে মায়া ফাইল পড়তে পারবে!`
       );
     } else if (res.error) {
       setStatusMessage("⚠️ " + res.error);
@@ -480,7 +480,6 @@ export default function App() {
         </button>
       </header>
 
-      {/* মোড সুইচার + দ্রুত প্রজেক্ট ফোল্ডার বাটন */}
       <div className="relative z-10 flex flex-wrap items-center justify-center gap-1.5 px-3 pt-1">
         {(Object.keys(MODE_LABELS) as PersonalityMode[]).map((m) => {
           const active = mode === m;
@@ -554,19 +553,18 @@ export default function App() {
           ))}
         </div>
 
-        <div className="w-full max-w-md mt-1.5 rounded-2xl bg-slate-950/70 border border-white/10 backdrop-blur-md px-3.5 py-2 max-h-24 overflow-y-auto space-y-1">
+        <div className="w-full max-w-md mt-1.5 rounded-2xl bg-slate-950/75 border border-white/10 backdrop-blur-md px-3.5 py-2 max-h-28 overflow-y-auto space-y-1">
+          <p className="text-[11px] text-emerald-300/90 leading-snug">
+            {statusMessage}
+          </p>
           {userSubtitle && (
             <p className="text-[11px] text-cyan-300 leading-snug">
               তুমি: {userSubtitle}
             </p>
           )}
-          {mayaSubtitle ? (
+          {mayaSubtitle && (
             <p className="text-xs sm:text-sm text-white leading-snug font-medium">
               মায়া: {mayaSubtitle}
-            </p>
-          ) : (
-            <p className="text-xs text-slate-300 text-center leading-snug">
-              {statusMessage}
             </p>
           )}
         </div>
