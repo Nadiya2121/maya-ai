@@ -6,7 +6,7 @@ import { formatMemoriesForPrompt } from "../services/memoryService";
 export const API_CONFIG = {
   GEMINI_API_KEY: "",
   GEMINI_LIVE_MODEL: "gemini-2.5-flash-native-audio-preview-12-2025",
-  GEMINI_CODE_MODEL: "gemini-2.5-flash",
+  GEMINI_CODE_MODEL: "gemini-3.5-flash-lite",
   GEMINI_VOICE_NAME: "Aoede", // মেয়ে ভয়েস অপশন: "Aoede", "Kore", "Leda"
   GITHUB_TOKEN: "",
   GITHUB_REPO: "",
@@ -38,7 +38,9 @@ export function getEffectiveConfig() {
     geminiLiveModel:
       localStorage.getItem("maya_gemini_model")?.trim() ||
       API_CONFIG.GEMINI_LIVE_MODEL,
-    geminiCodeModel: API_CONFIG.GEMINI_CODE_MODEL,
+    geminiCodeModel:
+      localStorage.getItem("maya_code_model")?.trim() ||
+      API_CONFIG.GEMINI_CODE_MODEL,
     voiceName:
       localStorage.getItem("maya_voice_name")?.trim() ||
       API_CONFIG.GEMINI_VOICE_NAME,
@@ -61,6 +63,7 @@ export function getEffectiveConfig() {
 export function saveConfigToStorage(cfg: {
   geminiApiKey?: string;
   geminiLiveModel?: string;
+  geminiCodeModel?: string;
   voiceName?: string;
   githubToken?: string;
   githubRepo?: string;
@@ -73,6 +76,9 @@ export function saveConfigToStorage(cfg: {
   }
   if (cfg.geminiLiveModel !== undefined) {
     localStorage.setItem("maya_gemini_model", cfg.geminiLiveModel.trim());
+  }
+  if (cfg.geminiCodeModel !== undefined) {
+    localStorage.setItem("maya_code_model", cfg.geminiCodeModel.trim());
   }
   if (cfg.voiceName !== undefined) {
     localStorage.setItem("maya_voice_name", cfg.voiceName.trim());
