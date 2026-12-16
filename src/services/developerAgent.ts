@@ -64,12 +64,53 @@ function parseCodeEditResponse(rawText: string): {
     : "কোড আপডেট করা হয়েছে।";
   let code = codeMatch ? codeMatch[1] : null;
   if (code) {
-    // যদি মডেল অজান্তেই ``` দিয়ে মোড়ে দেয়
     code = code
       .replace(/^```[a-zA-Z0-9_-]*\n?/, "")
       .replace(/\n?```$/, "");
   }
   return { summary, code };
+}
+
+async function callGeminiCodeModel(prompt: string): Promise<string> {
+  const cfg = getEffectiveConfig();
+  if (!cfg.geminiApiKey) {
+    throw new Error("Gemini API Key বসানো নেই।");
+  }
+
+  const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
+  const candidates = Array.from(
+    new Set([
+      cfg.geminiCodeModel || "gemini-3.5-flash-lite",
+      "gemini-3.5-flash-lite",
+      "gemini-2.5-flash-lite",
+      "gemini-2.5-flash"
+    ])
+  );
+
+  let lastErr: unknown = null;
+  for (const model of candidates) {
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: prompt
+      });
+      return response.text || "";
+    } catch (err) {
+      lastErr = err;
+      const msg = err instanceof Error ? err.message : String(err);
+      const isModelNotFound =
+        msg.includes("404") ||
+        msg.includes("NOT_FOUND") ||
+        msg.includes("no longer available");
+      if (!isModelNotFound) {
+        throw err;
+      }
+      console.warn(`[DeveloperAgent] Model ${model} unavailable, trying next...`);
+    }
+  }
+  throw lastErr instanceof Error
+    ? lastErr
+    : new Error("কোনো Gemini কোড মডেল পাওয়া যায়নি।");
 }
 
 async function generateUpdatedCodeWithGemini(params: {
@@ -78,12 +119,6 @@ async function generateUpdatedCodeWithGemini(params: {
   fileList: string[];
   instruction: string;
 }): Promise<{ summary: string; code: string }> {
-  const cfg = getEffectiveConfig();
-  if (!cfg.geminiApiKey) {
-    throw new Error("Gemini API Key বসানো নেই।");
-  }
-
-  const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
   const prompt = `You are Maya's Senior Code Engineer.
 Project files: ${params.fileList.slice(0, 60).join(", ") || "Unknown"}
 Target file: ${params.filePath}
@@ -105,12 +140,7 @@ SUMMARY: <2 short sentences in Bengali explaining what you fixed or added>
 <FULL FILE CONTENT HERE>
 <<<MAYA_CODE_END>>>`;
 
-  const response = await ai.models.generateContent({
-    model: cfg.geminiCodeModel || "gemini-2.5-flash",
-    contents: prompt
-  });
-
-  const rawText = response.text || "";
+  const rawText = await callGeminiCodeModel(prompt);
   const parsed = parseCodeEditResponse(rawText);
   if (!parsed.code) {
     throw new Error("AI থেকে সম্পূর্ণ কোড পাওয়া যায়নি, আবার চেষ্টা করুন।");
@@ -230,33 +260,43 @@ async function handleFixLocalCode(
   };
 }
 
-function getGithubCreds() {
+function getGithubCreds(requireToken: boolean) {
   const cfg = getEffectiveConfig();
   const repo = normalizeRepo(cfg.githubRepo);
   const token = cfg.githubToken;
   const branch = cfg.githubBranch || "main";
-  if (!repo || !token) {
+  if (!repo) {
     throw new Error(
-      "Settings-এ GitHub Repo (যেমন Nadiya2121/maya-ai) এবং GitHub Token সেভ করা নেই।"
+      "Settings-এ GitHub Repo (যেমন Nadiya2121/maya-ai) সেভ করা নেই।"
+    );
+  }
+  if (requireToken && !token) {
+    throw new Error(
+      "সরাসরি GitHub-এ ফাইল Edit ও Save করতে Settings-এ GitHub Token বসানো প্রয়োজন।"
     );
   }
   return { repo, token, branch };
 }
 
 async function githubFetch(url: string, token: string, init?: RequestInit) {
+  const headers: Record<string, string> = {
+    Accept: "application/vnd.github+json",
+    "Content-Type": "application/json"
+  };
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
   return await fetch(url, {
     ...init,
     headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: "application/vnd.github+json",
-      "Content-Type": "application/json",
-      ...(init?.headers || {})
+      ...headers,
+      ...((init?.headers as Record<string, string>) || {})
     }
   });
 }
 
 async function handleGithubListFiles(): Promise<ToolExecutionResult> {
-  const { repo, token, branch } = getGithubCreds();
+  const { repo, token, branch } = getGithubCreds(false);
   const res = await githubFetch(
     `https://api.github.com/repos/${repo}/git/trees/${encodeURIComponent(
       branch
@@ -301,7 +341,7 @@ async function handleGithubReadFile(
       error: "filePath is required."
     };
   }
-  const { repo, token, branch } = getGithubCreds();
+  const { repo, token, branch } = getGithubCreds(false);
   const cleanPath = filePath.replace(/^\/+/, "");
   const res = await githubFetch(
     `https://api.github.com/repos/${repo}/contents/${cleanPath}?ref=${encodeURIComponent(
@@ -340,7 +380,7 @@ async function handleGithubEditCode(
       error: "filePath and instruction are required."
     };
   }
-  const { repo, token, branch } = getGithubCreds();
+  const { repo, token, branch } = getGithubCreds(true);
   const cleanPath = filePath.replace(/^\/+/, "");
 
   const listRes = await handleGithubListFiles();
@@ -391,15 +431,6 @@ async function handleScanProjectBugs(
   source: string,
   focus: string
 ): Promise<ToolExecutionResult> {
-  const cfg = getEffectiveConfig();
-  if (!cfg.geminiApiKey) {
-    return {
-      success: false,
-      action: "scanProjectBugs",
-      error: "Gemini API Key missing."
-    };
-  }
-
   let useGithub = source === "github";
   let listRes: ToolExecutionResult;
 
@@ -408,7 +439,6 @@ async function handleScanProjectBugs(
   } else if (source === "github") {
     listRes = await handleGithubListFiles();
   } else {
-    // auto: আগে লোকাল ফোল্ডার, নাহলে GitHub চেষ্টা
     listRes = await listLocalProjectFiles();
     if (!listRes.success) {
       useGithub = true;
@@ -416,7 +446,7 @@ async function handleScanProjectBugs(
     }
   }
 
-  if (!listRes.success || !listRes.files?.length) {
+  if (!listRes.success) {
     return {
       success: false,
       action: "scanProjectBugs",
@@ -426,7 +456,16 @@ async function handleScanProjectBugs(
     };
   }
 
-  const allFiles = listRes.files;
+  const allFiles = listRes.files || [];
+  if (allFiles.length === 0) {
+    return {
+      success: true,
+      action: "scanProjectBugs",
+      message:
+        "ফোল্ডারটি এখন একদম খালি! আমাকে বললেই আমি এখানে নতুন কোড ও ফাইল তৈরি করে সেভ করে দিতে পারি।"
+    };
+  }
+
   const codeFiles = allFiles.filter((f) =>
     /\.(tsx?|jsx?|html|css|json|java|py|yml)$/i.test(f)
   );
@@ -458,22 +497,20 @@ async function handleScanProjectBugs(
     }
   }
 
-  const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
-  const analysisRes = await ai.models.generateContent({
-    model: cfg.geminiCodeModel || "gemini-2.5-flash",
-    contents: `You are Maya, analyzing the user's software project.
+  const analysisText = await callGeminiCodeModel(
+    `You are Maya, analyzing the user's software project.
 All project files (${allFiles.length}): ${allFiles.slice(0, 60).join(", ")}
-User focus/question: ${focus || "Find bugs, missing pieces, or improvements."}
+User focus/question: ${focus || "Find bugs, missing features, or improvements."}
 
 Key file contents:
 ${snippets.join("\n\n")}
 
 Give a clear, short, practical diagnosis in Bengali: mention exact file names, any bugs found, and suggest what you can edit next.`
-  });
+  );
 
   return {
     success: true,
     action: "scanProjectBugs",
-    message: analysisRes.text || "প্রজেক্ট স্ক্যান সম্পন্ন হয়েছে।"
+    message: analysisText || "প্রজেক্ট স্ক্যান সম্পন্ন হয়েছে।"
   };
 }
