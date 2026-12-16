@@ -5,7 +5,7 @@ import {
   type PersonalityMode
 } from "../config/apiConfig";
 import { AudioEngine } from "../audio/audioEngine";
-import { executeDeviceTool } from "./deviceBridge";
+import { executeDeviceTool, listLocalProjectFiles } from "./deviceBridge";
 import { executeDeveloperTool, isDeveloperTool } from "./developerAgent";
 
 export interface LiveSessionCallbacks {
@@ -20,9 +20,6 @@ export interface LiveSessionCallbacks {
 }
 
 const TOOL_DECLARATIONS = [
-  // =========================================================================
-  // 💻 পার্সোনাল ডেভেলপার টুলস (লোকাল ফোল্ডার + GitHub + বাগ স্ক্যানার)
-  // =========================================================================
   {
     name: "listLocalFiles",
     description:
@@ -47,7 +44,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "writeLocalFile",
     description:
-      "Directly creates or overwrites a small file in the selected local project folder.",
+      "Directly creates or overwrites a file in the selected local project folder.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -66,7 +63,7 @@ const TOOL_DECLARATIONS = [
       properties: {
         filePath: {
           type: Type.STRING,
-          description: "Relative path to edit or create, e.g. src/App.tsx"
+          description: "Relative path to edit or create, e.g. src/App.tsx or index.html"
         },
         instruction: {
           type: Type.STRING,
@@ -78,8 +75,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "githubListFiles",
-    description:
-      "Lists files inside the configured GitHub repository.",
+    description: "Lists files inside the configured GitHub repository.",
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
@@ -88,7 +84,7 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        filePath: { type: Type.STRING, description: "Path in GitHub repo, e.g. src/App.tsx" }
+        filePath: { type: Type.STRING, description: "Path in GitHub repo" }
       },
       required: ["filePath"]
     }
@@ -131,10 +127,6 @@ const TOOL_DECLARATIONS = [
       }
     }
   },
-
-  // =========================================================================
-  // 📱 স্মার্ট ফোন ও ভিশন টুলস
-  // =========================================================================
   {
     name: "openWhatsApp",
     description: "Opens WhatsApp on the user's phone or browser.",
@@ -368,6 +360,33 @@ export class GeminiLiveService {
 
     this.isConnecting = true;
     try {
+      // কলের শুরুতেই লোকাল ফোল্ডারের ফাইল ও GitHub অবস্থা মায়াকে জানিয়ে দেওয়া
+      const contextLines: string[] = [];
+      try {
+        const localInfo = await listLocalProjectFiles();
+        if (localInfo.success) {
+          const files = localInfo.files || [];
+          contextLines.push(
+            `Local Folder Connected: "${localInfo.folderName || "Project"}" (${files.length} files).`
+          );
+          contextLines.push(
+            files.length > 0
+              ? `Local Files: ${files.slice(0, 60).join(", ")}`
+              : `Local Files: (Folder is currently empty — you can create new files directly using writeLocalFile or fixLocalCodeWithAI!)`
+          );
+        } else {
+          contextLines.push("Local Folder: Not selected yet.");
+        }
+      } catch {
+        contextLines.push("Local Folder: Not loaded.");
+      }
+
+      if (cfg.githubRepo && cfg.githubToken) {
+        contextLines.push(`GitHub Repo Connected: ${cfg.githubRepo} (branch: ${cfg.githubBranch})`);
+      } else {
+        contextLines.push("GitHub Repo: Not configured in Settings.");
+      }
+
       const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
 
       const tools: Array<Record<string, unknown>> = [
@@ -397,7 +416,7 @@ export class GeminiLiveService {
             }
           },
           systemInstruction: {
-            parts: [{ text: getMayaSystemInstruction(mode) }]
+            parts: [{ text: getMayaSystemInstruction(mode, contextLines.join("\n")) }]
           },
           tools
         },
@@ -514,7 +533,7 @@ export class GeminiLiveService {
       if (Array.isArray(functionCalls) && functionCalls.length > 0) {
         const responses = [];
         for (const call of functionCalls) {
-          this.callbacks.onActionLog(`⚡ কাজ চলছে: ${call.name}`);
+          this.callbacks.onActionLog(`⚡ মায়া কাজ করছে: ${call.name}`);
           const args = (call.args as Record<string, unknown>) || {};
           const result = isDeveloperTool(call.name)
             ? await executeDeveloperTool(call.name, args)
