@@ -1,7 +1,10 @@
 package com.maya.ai.assistant;
 
 import android.Manifest;
+import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
@@ -10,6 +13,7 @@ import android.database.Cursor;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
 import android.media.MediaRecorder;
+import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
 import android.provider.AlarmClock;
@@ -17,6 +21,7 @@ import android.provider.ContactsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 
+import androidx.activity.result.ActivityResult;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
@@ -26,6 +31,7 @@ import com.getcapacitor.PermissionState;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.ActivityCallback;
 import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
@@ -376,16 +382,12 @@ public class MayaNativePlugin extends Plugin {
                     .setMessage("আপনার মেসেজ বলুন। বলা শেষ হলে 'পাঠান' চাপুন।")
                     .setCancelable(false)
                     .setPositiveButton("পাঠান", (d, w) -> {
-                        try {
-                            recorder.stop();
-                        } catch (Exception ignored) {}
+                        try { recorder.stop(); } catch (Exception ignored) {}
                         recorder.release();
                         shareAudioFile(call, outFile, targetApp);
                     })
                     .setNegativeButton("বাতিল", (d, w) -> {
-                        try {
-                            recorder.stop();
-                        } catch (Exception ignored) {}
+                        try { recorder.stop(); } catch (Exception ignored) {}
                         recorder.release();
                         resolveError(call, "sendVoiceMessage", "Voice message cancelled by user.");
                     })
@@ -467,24 +469,6 @@ public class MayaNativePlugin extends Plugin {
     }
 
     @PluginMethod
-    public void readNotifications(PluginCall call) {
-        resolveError(
-            call,
-            "readNotifications",
-            "Notification reading is disabled in this APK build so it can install without Play Protect blocking."
-        );
-    }
-
-    @PluginMethod
-    public void openNotificationSettings(PluginCall call) {
-        resolveError(
-            call,
-            "openNotificationSettings",
-            "Notification listener is disabled in this APK build."
-        );
-    }
-
-    @PluginMethod
     public void toggleFloatingBubble(PluginCall call) {
         boolean enable = Boolean.TRUE.equals(call.getBoolean("enable", true));
         Intent svc = new Intent(getContext(), MayaFloatingService.class);
@@ -520,6 +504,170 @@ public class MayaNativePlugin extends Plugin {
             getContext().startService(svc);
         }
         resolveSuccess(call, "toggleFloatingBubble", "Floating Maya button enabled!");
+    }
+
+    // =========================================================================
+    // 👁️ স্ক্রিন স্ক্যান (MediaProjection)
+    // =========================================================================
+    @PluginMethod
+    public void startScreenScan(PluginCall call) {
+        MediaProjectionManager mpm = (MediaProjectionManager) getContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (mpm == null) {
+            resolveError(call, "startScreenScan", "Screen capture service unavailable.");
+            return;
+        }
+        Intent captureIntent = mpm.createScreenCaptureIntent();
+        startActivityForResult(call, captureIntent, "handleScreenCaptureResult");
+    }
+
+    @ActivityCallback
+    private void handleScreenCaptureResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            resolveError(call, "startScreenScan", "Screen scan permission was cancelled.");
+            return;
+        }
+
+        MayaScreenService.setFrameCallback(new MayaScreenService.FrameCallback() {
+            @Override
+            public void onFrame(String base64Jpeg) {
+                JSObject payload = new JSObject();
+                payload.put("imageBase64", base64Jpeg);
+                notifyListeners("screenFrame", payload);
+            }
+
+            @Override
+            public void onStopped() {
+                // Screen sharing ended from status bar
+            }
+        });
+
+        Intent svc = new Intent(getContext(), MayaScreenService.class);
+        svc.putExtra("resultCode", result.getResultCode());
+        svc.putExtra("data", result.getData());
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getContext().startForegroundService(svc);
+        } else {
+            getContext().startService(svc);
+        }
+        resolveSuccess(call, "startScreenScan", "Screen scan started!");
+    }
+
+    @PluginMethod
+    public void stopScreenScan(PluginCall call) {
+        MayaScreenService.setFrameCallback(null);
+        getContext().stopService(new Intent(getContext(), MayaScreenService.class));
+        resolveSuccess(call, "stopScreenScan", "Screen scan stopped.");
+    }
+
+    // =========================================================================
+    // 📋 ক্লিপবোর্ড কপি/পড়া ও ⚙️ নির্দিষ্ট সেটিংস ওপেন
+    // =========================================================================
+    @PluginMethod
+    public void copyToClipboard(PluginCall call) {
+        String text = call.getString("text", "");
+        if (text == null || text.trim().isEmpty()) {
+            resolveError(call, "copyToClipboard", "Nothing to copy.");
+            return;
+        }
+        if (getActivity() == null) {
+            resolveError(call, "copyToClipboard", "Activity unavailable.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Maya Solution", text));
+                    resolveSuccess(call, "copyToClipboard", "Copied solution to clipboard!");
+                } else {
+                    resolveError(call, "copyToClipboard", "Clipboard unavailable.");
+                }
+            } catch (Exception e) {
+                resolveError(call, "copyToClipboard", "Clipboard error: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void readClipboard(PluginCall call) {
+        if (getActivity() == null) {
+            resolveError(call, "readClipboard", "Activity unavailable.");
+            return;
+        }
+        getActivity().runOnUiThread(() -> {
+            try {
+                ClipboardManager cm = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null && cm.hasPrimaryClip() && cm.getPrimaryClip() != null && cm.getPrimaryClip().getItemCount() > 0) {
+                    CharSequence cs = cm.getPrimaryClip().getItemAt(0).coerceToText(getContext());
+                    String txt = cs != null ? cs.toString().trim() : "";
+                    if (!txt.isEmpty()) {
+                        JSObject ret = new JSObject();
+                        ret.put("success", true);
+                        ret.put("action", "readClipboard");
+                        ret.put("text", txt);
+                        ret.put("message", "Clipboard text read successfully.");
+                        call.resolve(ret);
+                        return;
+                    }
+                }
+                resolveError(call, "readClipboard", "Clipboard is empty.");
+            } catch (Exception e) {
+                resolveError(call, "readClipboard", "Could not read clipboard: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void openSpecificSetting(PluginCall call) {
+        String name = call.getString("settingName", "");
+        String clean = name != null ? name.trim().toLowerCase() : "";
+
+        String action;
+        switch (clean) {
+            case "wifi":
+                action = Settings.ACTION_WIFI_SETTINGS;
+                break;
+            case "bluetooth":
+                action = Settings.ACTION_BLUETOOTH_SETTINGS;
+                break;
+            case "display":
+                action = Settings.ACTION_DISPLAY_SETTINGS;
+                break;
+            case "battery":
+                action = Settings.ACTION_BATTERY_SAVER_SETTINGS;
+                break;
+            case "location":
+                action = Settings.ACTION_LOCATION_SOURCE_SETTINGS;
+                break;
+            case "sound":
+                action = Settings.ACTION_SOUND_SETTINGS;
+                break;
+            case "apps":
+                action = Settings.ACTION_APPLICATION_SETTINGS;
+                break;
+            case "security":
+                action = Settings.ACTION_SECURITY_SETTINGS;
+                break;
+            case "developer":
+                action = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS;
+                break;
+            case "network":
+                action = Settings.ACTION_WIRELESS_SETTINGS;
+                break;
+            default:
+                action = Settings.ACTION_SETTINGS;
+                break;
+        }
+
+        try {
+            Intent intent = new Intent(action);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(intent);
+            resolveSuccess(call, "openSpecificSetting", "Opened " + (clean.isEmpty() ? "phone" : clean) + " settings.");
+        } catch (Exception e) {
+            resolveError(call, "openSpecificSetting", "Could not open setting: " + e.getMessage());
+        }
     }
 
     private Map<String, String> findMatchingContacts(String queryName) {
