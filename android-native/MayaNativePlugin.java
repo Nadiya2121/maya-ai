@@ -8,6 +8,8 @@ import android.content.ClipboardManager;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.UriPermission;
 import android.content.pm.PackageManager;
 import android.database.Cursor;
 import android.hardware.camera2.CameraCharacteristics;
@@ -16,8 +18,10 @@ import android.media.MediaRecorder;
 import android.media.projection.MediaProjectionManager;
 import android.net.Uri;
 import android.os.Build;
+import android.os.ParcelFileDescriptor;
 import android.provider.AlarmClock;
 import android.provider.ContactsContract;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.provider.Settings;
 
@@ -36,12 +40,22 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
 import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 @CapacitorPlugin(
     name = "MayaNative",
@@ -52,6 +66,13 @@ import java.util.Map;
     }
 )
 public class MayaNativePlugin extends Plugin {
+
+    private static final String PREFS_NAME = "maya_dev_prefs";
+    private static final String KEY_FOLDER_URI = "project_folder_uri";
+    private static final String KEY_FOLDER_NAME = "project_folder_name";
+    private static final Set<String> IGNORED_DIRS = new HashSet<>(Arrays.asList(
+        "node_modules", ".git", "dist", "build", ".gradle", ".idea", "__pycache__"
+    ));
 
     private static final Map<String, String> ALLOWED_PACKAGES = new HashMap<>();
 
@@ -67,6 +88,387 @@ public class MayaNativePlugin extends Plugin {
         ALLOWED_PACKAGES.put("gmail", "com.google.android.gm");
     }
 
+    // =========================================================================
+    // 📁 লোকাল প্রজেক্ট ফোল্ডার পারমিশন, পড়া, লেখা ও সেভ (Android SAF)
+    // =========================================================================
+    @PluginMethod
+    public void pickProjectFolder(PluginCall call) {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.addFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        );
+        startActivityForResult(call, intent, "handleFolderPickResult");
+    }
+
+    @ActivityCallback
+    private void handleFolderPickResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null) {
+            resolveError(call, "pickProjectFolder", "Folder selection was cancelled.");
+            return;
+        }
+        Uri treeUri = result.getData().getData();
+        if (treeUri == null) {
+            resolveError(call, "pickProjectFolder", "No folder URI returned.");
+            return;
+        }
+
+        try {
+            int takeFlags = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION;
+            getContext().getContentResolver().takePersistableUriPermission(treeUri, takeFlags);
+
+            String folderName = extractTreeFolderName(treeUri);
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            prefs.edit()
+                .putString(KEY_FOLDER_URI, treeUri.toString())
+                .putString(KEY_FOLDER_NAME, folderName)
+                .apply();
+
+            JSObject ret = new JSObject();
+            ret.put("success", true);
+            ret.put("action", "pickProjectFolder");
+            ret.put("folderName", folderName);
+            ret.put("message", "Project folder linked: " + folderName);
+            call.resolve(ret);
+        } catch (Exception e) {
+            resolveError(call, "pickProjectFolder", "Failed to save folder permission: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void getSelectedFolderInfo(PluginCall call) {
+        Uri treeUri = getPersistedFolderUri();
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String name = prefs.getString(KEY_FOLDER_NAME, "");
+
+        JSObject ret = new JSObject();
+        ret.put("success", true);
+        ret.put("action", "getSelectedFolderInfo");
+        ret.put("hasFolder", treeUri != null);
+        ret.put("folderName", treeUri != null ? name : "");
+        call.resolve(ret);
+    }
+
+    @PluginMethod
+    public void listProjectFiles(PluginCall call) {
+        Uri treeUri = getPersistedFolderUri();
+        if (treeUri == null) {
+            resolveError(call, "listProjectFiles", "No local project folder selected yet. Ask the user to tap 'ফোল্ডার দিন'.");
+            return;
+        }
+
+        try {
+            List<String> filePaths = new ArrayList<>();
+            String rootDocId = DocumentsContract.getTreeDocumentId(treeUri);
+            traverseTree(getContext().getContentResolver(), treeUri, rootDocId, "", filePaths, 150);
+
+            JSArray arr = new JSArray();
+            for (String p : filePaths) {
+                arr.put(p);
+            }
+
+            SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            String folderName = prefs.getString(KEY_FOLDER_NAME, "Project");
+
+            JSObject ret = new JSObject();
+            ret.put("success", true);
+            ret.put("action", "listProjectFiles");
+            ret.put("folderName", folderName);
+            ret.put("files", arr);
+            ret.put("message", "Found " + filePaths.size() + " files in " + folderName);
+            call.resolve(ret);
+        } catch (Exception e) {
+            resolveError(call, "listProjectFiles", "Could not list project files: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void readProjectFile(PluginCall call) {
+        Uri treeUri = getPersistedFolderUri();
+        if (treeUri == null) {
+            resolveError(call, "readProjectFile", "No local project folder selected yet.");
+            return;
+        }
+
+        String relPath = normalizeRelPath(call.getString("filePath", ""));
+        if (relPath == null) {
+            resolveError(call, "readProjectFile", "Invalid file path.");
+            return;
+        }
+
+        try {
+            ContentResolver cr = getContext().getContentResolver();
+            String docId = findDocumentIdByPath(cr, treeUri, relPath);
+            if (docId == null) {
+                resolveError(call, "readProjectFile", "File not found: " + relPath);
+                return;
+            }
+
+            Uri fileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+            try (InputStream is = cr.openInputStream(fileUri)) {
+                if (is == null) {
+                    resolveError(call, "readProjectFile", "Unable to open file stream.");
+                    return;
+                }
+                ByteArrayOutputStream baos = new ByteArrayOutputStream();
+                byte[] buf = new byte[4096];
+                int read;
+                int total = 0;
+                while ((read = is.read(buf)) != -1) {
+                    total += read;
+                    if (total > 512 * 1024) {
+                        resolveError(call, "readProjectFile", "File is larger than 512KB.");
+                        return;
+                    }
+                    baos.write(buf, 0, read);
+                }
+                String content = new String(baos.toByteArray(), StandardCharsets.UTF_8);
+
+                JSObject ret = new JSObject();
+                ret.put("success", true);
+                ret.put("action", "readProjectFile");
+                ret.put("content", content);
+                ret.put("message", "Read " + relPath);
+                call.resolve(ret);
+            }
+        } catch (Exception e) {
+            resolveError(call, "readProjectFile", "Failed reading file: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void writeProjectFile(PluginCall call) {
+        Uri treeUri = getPersistedFolderUri();
+        if (treeUri == null) {
+            resolveError(call, "writeProjectFile", "No local project folder selected yet.");
+            return;
+        }
+
+        String relPath = normalizeRelPath(call.getString("filePath", ""));
+        String content = call.getString("content", "");
+        if (relPath == null) {
+            resolveError(call, "writeProjectFile", "Invalid file path.");
+            return;
+        }
+        if (content == null) content = "";
+
+        try {
+            ContentResolver cr = getContext().getContentResolver();
+            String[] parts = relPath.split("/");
+            String currentDocId = DocumentsContract.getTreeDocumentId(treeUri);
+
+            // মধ্যবর্তী ফোল্ডারগুলো খোঁজা বা তৈরি করা
+            for (int i = 0; i < parts.length - 1; i++) {
+                String dirName = parts[i];
+                String childDirId = findDirectChildId(cr, treeUri, currentDocId, dirName, true);
+                if (childDirId == null) {
+                    Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId);
+                    Uri createdDir = DocumentsContract.createDocument(
+                        cr,
+                        parentUri,
+                        DocumentsContract.Document.MIME_TYPE_DIR,
+                        dirName
+                    );
+                    if (createdDir == null) {
+                        resolveError(call, "writeProjectFile", "Could not create folder: " + dirName);
+                        return;
+                    }
+                    currentDocId = DocumentsContract.getDocumentId(createdDir);
+                } else {
+                    currentDocId = childDirId;
+                }
+            }
+
+            String fileName = parts[parts.length - 1];
+            String targetDocId = findDirectChildId(cr, treeUri, currentDocId, fileName, false);
+            Uri targetFileUri;
+
+            if (targetDocId != null) {
+                targetFileUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, targetDocId);
+            } else {
+                Uri parentUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, currentDocId);
+                targetFileUri = DocumentsContract.createDocument(
+                    cr,
+                    parentUri,
+                    "application/octet-stream",
+                    fileName
+                );
+                if (targetFileUri == null) {
+                    resolveError(call, "writeProjectFile", "Could not create file: " + relPath);
+                    return;
+                }
+            }
+
+            byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+            boolean written = false;
+
+            try (ParcelFileDescriptor pfd = cr.openFileDescriptor(targetFileUri, "rw")) {
+                if (pfd != null) {
+                    try (FileOutputStream fos = new FileOutputStream(pfd.getFileDescriptor())) {
+                        fos.getChannel().truncate(0);
+                        fos.write(bytes);
+                        fos.flush();
+                        written = true;
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+
+            if (!written) {
+                try (OutputStream os = cr.openOutputStream(targetFileUri, "wt")) {
+                    if (os != null) {
+                        os.write(bytes);
+                        os.flush();
+                        written = true;
+                    }
+                }
+            }
+
+            if (written) {
+                resolveSuccess(call, "writeProjectFile", "Saved file successfully: " + relPath);
+            } else {
+                resolveError(call, "writeProjectFile", "Could not write to file: " + relPath);
+            }
+        } catch (Exception e) {
+            resolveError(call, "writeProjectFile", "Failed saving file: " + e.getMessage());
+        }
+    }
+
+    private Uri getPersistedFolderUri() {
+        SharedPreferences prefs = getContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String saved = prefs.getString(KEY_FOLDER_URI, null);
+        if (saved == null || saved.isEmpty()) return null;
+
+        Uri uri = Uri.parse(saved);
+        List<UriPermission> perms = getContext().getContentResolver().getPersistedUriPermissions();
+        for (UriPermission p : perms) {
+            if (p.getUri().equals(uri) && p.isReadPermission() && p.isWritePermission()) {
+                return uri;
+            }
+        }
+        return null;
+    }
+
+    private String extractTreeFolderName(Uri treeUri) {
+        try {
+            String rootId = DocumentsContract.getTreeDocumentId(treeUri);
+            Uri rootUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, rootId);
+            try (Cursor c = getContext().getContentResolver().query(
+                rootUri,
+                new String[]{ DocumentsContract.Document.COLUMN_DISPLAY_NAME },
+                null, null, null
+            )) {
+                if (c != null && c.moveToFirst()) {
+                    String name = c.getString(0);
+                    if (name != null && !name.trim().isEmpty()) return name.trim();
+                }
+            }
+        } catch (Exception ignored) {}
+        String seg = treeUri.getLastPathSegment();
+        if (seg != null && seg.contains(":")) {
+            seg = seg.substring(seg.lastIndexOf(':') + 1);
+        }
+        return (seg != null && !seg.isEmpty()) ? seg : "ProjectFolder";
+    }
+
+    private String normalizeRelPath(String raw) {
+        if (raw == null) return null;
+        String clean = raw.replace("\\", "/").replaceAll("^/+|/+$", "").trim();
+        if (clean.isEmpty()) return null;
+        for (String seg : clean.split("/")) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) {
+                return null;
+            }
+        }
+        return clean;
+    }
+
+    private void traverseTree(
+        ContentResolver cr,
+        Uri treeUri,
+        String parentDocId,
+        String prefix,
+        List<String> out,
+        int limit
+    ) {
+        if (out.size() >= limit) return;
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        try (Cursor c = cr.query(
+            childrenUri,
+            new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            },
+            null, null, null
+        )) {
+            if (c == null) return;
+            while (c.moveToNext() && out.size() < limit) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                if (name == null) continue;
+
+                String rel = prefix.isEmpty() ? name : prefix + "/" + name;
+                if (DocumentsContract.Document.MIME_TYPE_DIR.equals(mime)) {
+                    if (!IGNORED_DIRS.contains(name)) {
+                        traverseTree(cr, treeUri, docId, rel, out, limit);
+                    }
+                } else {
+                    out.add(rel);
+                }
+            }
+        } catch (Exception ignored) {}
+    }
+
+    private String findDocumentIdByPath(ContentResolver cr, Uri treeUri, String relPath) {
+        String[] parts = relPath.split("/");
+        String currentId = DocumentsContract.getTreeDocumentId(treeUri);
+        for (int i = 0; i < parts.length; i++) {
+            boolean wantDir = (i < parts.length - 1);
+            currentId = findDirectChildId(cr, treeUri, currentId, parts[i], wantDir);
+            if (currentId == null) return null;
+        }
+        return currentId;
+    }
+
+    private String findDirectChildId(
+        ContentResolver cr,
+        Uri treeUri,
+        String parentDocId,
+        String targetName,
+        boolean expectDir
+    ) {
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(treeUri, parentDocId);
+        try (Cursor c = cr.query(
+            childrenUri,
+            new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+            },
+            null, null, null
+        )) {
+            if (c == null) return null;
+            while (c.moveToNext()) {
+                String docId = c.getString(0);
+                String name = c.getString(1);
+                String mime = c.getString(2);
+                boolean isDir = DocumentsContract.Document.MIME_TYPE_DIR.equals(mime);
+                if (targetName.equals(name) && isDir == expectDir) {
+                    return docId;
+                }
+            }
+        } catch (Exception ignored) {}
+        return null;
+    }
+
+    // =========================================================================
+    // 📱 পূর্বের সব স্মার্ট ফোন, ভিশন ও মেসেজিং টুলস
+    // =========================================================================
     @PluginMethod
     public void openWhatsApp(PluginCall call) {
         if (launchPackage("com.whatsapp") || launchPackage("com.whatsapp.w4b")) {
@@ -506,9 +908,6 @@ public class MayaNativePlugin extends Plugin {
         resolveSuccess(call, "toggleFloatingBubble", "Floating Maya button enabled!");
     }
 
-    // =========================================================================
-    // 👁️ স্ক্রিন স্ক্যান (MediaProjection)
-    // =========================================================================
     @PluginMethod
     public void startScreenScan(PluginCall call) {
         MediaProjectionManager mpm = (MediaProjectionManager) getContext().getSystemService(Context.MEDIA_PROJECTION_SERVICE);
@@ -538,7 +937,6 @@ public class MayaNativePlugin extends Plugin {
 
             @Override
             public void onStopped() {
-                // Screen sharing ended from status bar
             }
         });
 
@@ -560,9 +958,6 @@ public class MayaNativePlugin extends Plugin {
         resolveSuccess(call, "stopScreenScan", "Screen scan stopped.");
     }
 
-    // =========================================================================
-    // 📋 ক্লিপবোর্ড কপি/পড়া ও ⚙️ নির্দিষ্ট সেটিংস ওপেন
-    // =========================================================================
     @PluginMethod
     public void copyToClipboard(PluginCall call) {
         String text = call.getString("text", "");
@@ -625,39 +1020,17 @@ public class MayaNativePlugin extends Plugin {
 
         String action;
         switch (clean) {
-            case "wifi":
-                action = Settings.ACTION_WIFI_SETTINGS;
-                break;
-            case "bluetooth":
-                action = Settings.ACTION_BLUETOOTH_SETTINGS;
-                break;
-            case "display":
-                action = Settings.ACTION_DISPLAY_SETTINGS;
-                break;
-            case "battery":
-                action = Settings.ACTION_BATTERY_SAVER_SETTINGS;
-                break;
-            case "location":
-                action = Settings.ACTION_LOCATION_SOURCE_SETTINGS;
-                break;
-            case "sound":
-                action = Settings.ACTION_SOUND_SETTINGS;
-                break;
-            case "apps":
-                action = Settings.ACTION_APPLICATION_SETTINGS;
-                break;
-            case "security":
-                action = Settings.ACTION_SECURITY_SETTINGS;
-                break;
-            case "developer":
-                action = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS;
-                break;
-            case "network":
-                action = Settings.ACTION_WIRELESS_SETTINGS;
-                break;
-            default:
-                action = Settings.ACTION_SETTINGS;
-                break;
+            case "wifi": action = Settings.ACTION_WIFI_SETTINGS; break;
+            case "bluetooth": action = Settings.ACTION_BLUETOOTH_SETTINGS; break;
+            case "display": action = Settings.ACTION_DISPLAY_SETTINGS; break;
+            case "battery": action = Settings.ACTION_BATTERY_SAVER_SETTINGS; break;
+            case "location": action = Settings.ACTION_LOCATION_SOURCE_SETTINGS; break;
+            case "sound": action = Settings.ACTION_SOUND_SETTINGS; break;
+            case "apps": action = Settings.ACTION_APPLICATION_SETTINGS; break;
+            case "security": action = Settings.ACTION_SECURITY_SETTINGS; break;
+            case "developer": action = Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS; break;
+            case "network": action = Settings.ACTION_WIRELESS_SETTINGS; break;
+            default: action = Settings.ACTION_SETTINGS; break;
         }
 
         try {
