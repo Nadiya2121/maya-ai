@@ -1,9 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { Mic, MicOff, Settings, Battery, Smartphone, Globe } from "lucide-react";
+import {
+  Mic,
+  MicOff,
+  Settings,
+  Battery,
+  Smartphone,
+  Globe,
+  Monitor,
+  Camera
+} from "lucide-react";
+import type { PluginListenerHandle } from "@capacitor/core";
 import type { AssistantState, PersonalityMode } from "./config/apiConfig";
 import { AudioEngine } from "./audio/audioEngine";
 import { GeminiLiveService } from "./services/geminiLive";
-import { isNativeAndroid } from "./services/deviceBridge";
+import {
+  isNativeAndroid,
+  startNativeScreenScan,
+  stopNativeScreenScan,
+  subscribeScreenFrames
+} from "./services/deviceBridge";
 import { RealisticAvatar } from "./components/RealisticAvatar";
 import { SettingsModal } from "./components/SettingsModal";
 
@@ -21,22 +36,53 @@ const STATE_TEXT: Record<AssistantState, string> = {
   ERROR: "সমস্যা হয়েছে"
 };
 
+function captureVideoFrameBase64(
+  video: HTMLVideoElement,
+  maxDim = 640
+): string | null {
+  if (!video.videoWidth || !video.videoHeight) return null;
+  const scale = Math.min(
+    1,
+    maxDim / Math.max(video.videoWidth, video.videoHeight)
+  );
+  const w = Math.round(video.videoWidth * scale);
+  const h = Math.round(video.videoHeight * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return null;
+  ctx.drawImage(video, 0, 0, w, h);
+  const dataUrl = canvas.toDataURL("image/jpeg", 0.65);
+  return dataUrl.split(",")[1] || null;
+}
+
 export default function App() {
   const [mode, setMode] = useState<PersonalityMode>("professional");
   const [assistantState, setAssistantState] = useState<AssistantState>("IDLE");
   const [statusMessage, setStatusMessage] = useState<string>(
-    "মাইক বাটনে একবার চাপ দিয়ে মায়ার সাথে বাংলায় লাইভ কথা শুরু করো"
+    "মাইক বাটনে চাপ দিয়ে মায়ার সাথে বাংলায় লাইভ কথা শুরু করো"
   );
+  const [userSubtitle, setUserSubtitle] = useState<string>("");
+  const [mayaSubtitle, setMayaSubtitle] = useState<string>("");
   const [batteryPct, setBatteryPct] = useState<string>("--");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mediaVersion, setMediaVersion] = useState(0);
   const [waveLevels, setWaveLevels] = useState<number[]>(Array(16).fill(4));
 
-  const isSessionActiveRef = useRef(false);
-  const modeRef = useRef(mode);
-  modeRef.current = mode;
+  const [cameraActive, setCameraActive] = useState(false);
+  const [screenScanActive, setScreenScanActive] = useState(false);
 
-  // AudioEngine + GeminiLiveService একবার তৈরি
+  const isSessionActiveRef = useRef(false);
+  const turnFinishedRef = useRef(false);
+  const mayaTurnDoneRef = useRef(false);
+
+  // ক্যামেরা ও ওয়েব স্ক্রিন স্ট্রিম রেফ
+  const previewVideoRef = useRef<HTMLVideoElement | null>(null);
+  const visionStreamRef = useRef<MediaStream | null>(null);
+  const visionTimerRef = useRef<number | null>(null);
+  const screenListenerRef = useRef<PluginListenerHandle | null>(null);
+
   const audioEngine = useMemo(
     () =>
       new AudioEngine((isPlaying) => {
@@ -45,6 +91,27 @@ export default function App() {
       }),
     []
   );
+
+  const stopAllVision = () => {
+    if (visionTimerRef.current !== null) {
+      window.clearInterval(visionTimerRef.current);
+      visionTimerRef.current = null;
+    }
+    if (visionStreamRef.current) {
+      visionStreamRef.current.getTracks().forEach((t) => t.stop());
+      visionStreamRef.current = null;
+    }
+    if (previewVideoRef.current) {
+      previewVideoRef.current.srcObject = null;
+    }
+    if (screenListenerRef.current) {
+      void screenListenerRef.current.remove();
+      screenListenerRef.current = null;
+    }
+    void stopNativeScreenScan();
+    setCameraActive(false);
+    setScreenScanActive(false);
+  };
 
   const liveServiceRef = useRef<GeminiLiveService | null>(null);
   if (!liveServiceRef.current) {
@@ -55,11 +122,14 @@ export default function App() {
             liveServiceRef.current?.sendPcmChunk(base64Pcm);
           });
           isSessionActiveRef.current = true;
+          turnFinishedRef.current = false;
+          mayaTurnDoneRef.current = false;
           setAssistantState("LISTENING");
-          setStatusMessage("🎙️ লাইভ সংযুক্ত! এখন বাংলায় বা যেকোনো ভাষায় কথা বলো");
+          setStatusMessage(
+            "🎙️ লাইভ সংযুক্ত! এখন কথা বলো বা নিচে স্ক্রিন/ক্যামেরা অন করো"
+          );
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
-          console.error("[App] Mic start error:", err);
           liveServiceRef.current?.disconnect();
           isSessionActiveRef.current = false;
           setAssistantState("ERROR");
@@ -68,6 +138,7 @@ export default function App() {
       },
       onDisconnected: (reason) => {
         audioEngine.stopMicStream();
+        stopAllVision();
         isSessionActiveRef.current = false;
         setAssistantState("IDLE");
         setStatusMessage(
@@ -76,6 +147,7 @@ export default function App() {
       },
       onError: (msg) => {
         audioEngine.stopMicStream();
+        stopAllVision();
         isSessionActiveRef.current = false;
         setAssistantState("ERROR");
         setStatusMessage("⚠️ " + msg);
@@ -85,14 +157,34 @@ export default function App() {
       },
       onInterrupted: () => {
         if (isSessionActiveRef.current) {
+          mayaTurnDoneRef.current = true;
           setAssistantState("LISTENING");
           setStatusMessage("🎙️ শুনছি... বলো");
         }
+      },
+      onUserTranscript: (chunk) => {
+        if (turnFinishedRef.current) {
+          turnFinishedRef.current = false;
+          setUserSubtitle(chunk);
+        } else {
+          setUserSubtitle((prev) => prev + chunk);
+        }
+      },
+      onMayaTranscript: (chunk) => {
+        if (mayaTurnDoneRef.current) {
+          mayaTurnDoneRef.current = false;
+          setMayaSubtitle(chunk);
+        } else {
+          setMayaSubtitle((prev) => prev + chunk);
+        }
+      },
+      onTurnComplete: () => {
+        turnFinishedRef.current = true;
+        mayaTurnDoneRef.current = true;
       }
     });
   }
 
-  // ব্যাটারি ও ওয়েভফর্ম অ্যানিমেশন লুপ
   useEffect(() => {
     const nav = navigator as Navigator & {
       getBattery?: () => Promise<{
@@ -133,6 +225,7 @@ export default function App() {
     return () => {
       cancelAnimationFrame(rafId);
       audioEngine.stopMicStream();
+      stopAllVision();
       liveServiceRef.current?.disconnect();
     };
   }, [audioEngine]);
@@ -141,23 +234,20 @@ export default function App() {
     if (!window.isSecureContext) {
       setAssistantState("ERROR");
       setStatusMessage(
-        "⚠️ মাইক্রোফোন চালাতে HTTPS অথবা localhost প্রয়োজন (http://192.168... বা file://-এ চলবে না)।"
+        "⚠️ মাইক্রোফোন চালাতে HTTPS অথবা localhost প্রয়োজন।"
       );
       return;
     }
 
     try {
       setAssistantState("CONNECTING");
+      setUserSubtitle("");
+      setMayaSubtitle("");
       setStatusMessage("🔄 অডিও ও Gemini Live চালু হচ্ছে...");
-
-      // ১. প্রথম ক্লিকেই AudioContext চালু ও Resume (Android Chrome বাধ্যতামূলক)
       await audioEngine.initAndResumeOutput();
-
-      // ২. Gemini Live সংযোগ
       await liveServiceRef.current?.connect(targetMode);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      console.error("[App] Failed to start live call:", err);
       audioEngine.stopMicStream();
       isSessionActiveRef.current = false;
       setAssistantState("ERROR");
@@ -168,6 +258,7 @@ export default function App() {
   const stopLiveCall = () => {
     isSessionActiveRef.current = false;
     audioEngine.stopMicStream();
+    stopAllVision();
     liveServiceRef.current?.disconnect();
     setAssistantState("IDLE");
     setStatusMessage("কল বন্ধ করা হয়েছে — আবার শুরু করতে মাইকে ট্যাপ করো");
@@ -182,6 +273,111 @@ export default function App() {
       stopLiveCall();
     } else {
       void startLiveCall(mode);
+    }
+  };
+
+  const handleToggleCamera = async () => {
+    if (cameraActive) {
+      stopAllVision();
+      setStatusMessage("📷 ক্যামেরা ভিশন বন্ধ করা হয়েছে");
+      return;
+    }
+
+    if (!isSessionActiveRef.current) {
+      setStatusMessage("⚠️ আগে মাইক (🎙️) চালু করো, তারপর ক্যামেরা অন করো।");
+      return;
+    }
+
+    stopAllVision();
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: "environment" } },
+        audio: false
+      });
+      visionStreamRef.current = stream;
+      setCameraActive(true);
+      setStatusMessage("📷 ক্যামেরা চালু! মায়াকে যেকোনো কিছু দেখিয়ে জিজ্ঞেস করো");
+
+      setTimeout(() => {
+        if (previewVideoRef.current) {
+          previewVideoRef.current.srcObject = stream;
+          previewVideoRef.current.play().catch(() => {});
+        }
+      }, 60);
+
+      visionTimerRef.current = window.setInterval(() => {
+        if (!previewVideoRef.current || !isSessionActiveRef.current) return;
+        const b64 = captureVideoFrameBase64(previewVideoRef.current);
+        if (b64) liveServiceRef.current?.sendVideoFrame(b64);
+      }, 1800);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMessage("⚠️ ক্যামেরা চালু করা যায়নি: " + msg);
+    }
+  };
+
+  const handleToggleScreenScan = async () => {
+    if (screenScanActive) {
+      stopAllVision();
+      setStatusMessage("👁️ স্ক্রিন স্ক্যান বন্ধ করা হয়েছে");
+      return;
+    }
+
+    if (!isSessionActiveRef.current) {
+      setStatusMessage("⚠️ আগে মাইক (🎙️) চালু করো, তারপর স্ক্রিন স্ক্যান অন করো।");
+      return;
+    }
+
+    stopAllVision();
+
+    if (isNativeAndroid()) {
+      const listener = await subscribeScreenFrames((base64Jpeg) => {
+        if (isSessionActiveRef.current) {
+          liveServiceRef.current?.sendVideoFrame(base64Jpeg);
+        }
+      });
+      screenListenerRef.current = listener;
+
+      const res = await startNativeScreenScan();
+      if (res.success) {
+        setScreenScanActive(true);
+        setStatusMessage(
+          "👁️ স্ক্রিন স্ক্যান চালু! এখন যেকোনো অ্যাপে গিয়ে মায়াকে সমস্যা দেখাও"
+        );
+      } else {
+        if (screenListenerRef.current) {
+          void screenListenerRef.current.remove();
+          screenListenerRef.current = null;
+        }
+        setStatusMessage("⚠️ " + (res.error || "স্ক্রিন স্ক্যান অনুমতি মেলেনি"));
+      }
+      return;
+    }
+
+    // ওয়েব ব্রাউজারের জন্য স্ক্রিন শেয়ার
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: true
+      });
+      visionStreamRef.current = stream;
+      setScreenScanActive(true);
+      setStatusMessage("👁️ ব্রাউজার স্ক্রিন স্ক্যান চালু হয়েছে!");
+
+      setTimeout(() => {
+        if (previewVideoRef.current) {
+          previewVideoRef.current.srcObject = stream;
+          previewVideoRef.current.play().catch(() => {});
+        }
+      }, 60);
+
+      visionTimerRef.current = window.setInterval(() => {
+        if (!previewVideoRef.current || !isSessionActiveRef.current) return;
+        const b64 = captureVideoFrameBase64(previewVideoRef.current, 720);
+        if (b64) liveServiceRef.current?.sendVideoFrame(b64);
+      }, 2000);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setStatusMessage("⚠️ স্ক্রিন স্ক্যান চালু করা যায়নি: " + msg);
     }
   };
 
@@ -275,7 +471,7 @@ export default function App() {
             <button
               key={m}
               onClick={() => handleModeSwitch(m)}
-              className={`px-3 py-1.5 rounded-full text-xs font-semibold border transition ${
+              className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
                 active
                   ? "bg-white/10 border-white/45 text-white shadow-lg"
                   : "bg-slate-900/50 border-white/10 text-slate-400"
@@ -287,7 +483,23 @@ export default function App() {
         })}
       </div>
 
-      {/* মাঝখানের রিয়েলিস্টিক মায়া অবতার */}
+      {/* ক্যামেরা বা ওয়েব-স্ক্রিন মিনি প্রিভিউ */}
+      {(cameraActive || (screenScanActive && !isNativeAndroid())) && (
+        <div className="fixed right-3 top-24 z-30 w-24 h-32 rounded-2xl overflow-hidden border-2 border-cyan-400/70 bg-black shadow-2xl">
+          <video
+            ref={previewVideoRef}
+            muted
+            playsInline
+            autoPlay
+            className="w-full h-full object-cover"
+          />
+          <span className="absolute bottom-1 left-1.5 text-[9px] bg-black/70 px-1.5 py-0.5 rounded text-cyan-300">
+            LIVE VIEW
+          </span>
+        </div>
+      )}
+
+      {/* মাঝখানের রিয়েলিস্টিক মায়া অবতার + লাইভ সাবটাইটেল */}
       <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 min-h-0">
         <RealisticAvatar
           assistantState={assistantState}
@@ -296,8 +508,7 @@ export default function App() {
           mediaVersion={mediaVersion}
         />
 
-        {/* রিয়েল-টাইম অডিও ওয়েভফর্ম */}
-        <div className="flex items-center justify-center gap-1 h-7 mt-1">
+        <div className="flex items-center justify-center gap-1 h-5 mt-1">
           {waveLevels.map((h, i) => (
             <div
               key={i}
@@ -313,16 +524,40 @@ export default function App() {
           ))}
         </div>
 
-        {/* স্ট্যাটাস / অ্যাকশন ফিডব্যাক */}
-        <div className="w-full max-w-md mt-2 rounded-2xl bg-slate-950/65 border border-white/10 backdrop-blur-md px-4 py-2.5 text-center">
-          <p className="text-xs sm:text-sm text-slate-200 leading-relaxed">
-            {statusMessage}
-          </p>
+        {/* লাইভ সাবটাইটেল ও অ্যাকশন লগ */}
+        <div className="w-full max-w-md mt-1.5 rounded-2xl bg-slate-950/70 border border-white/10 backdrop-blur-md px-3.5 py-2 max-h-24 overflow-y-auto space-y-1">
+          {userSubtitle && (
+            <p className="text-[11px] text-cyan-300 leading-snug">
+              তুমি: {userSubtitle}
+            </p>
+          )}
+          {mayaSubtitle ? (
+            <p className="text-xs sm:text-sm text-white leading-snug font-medium">
+              মায়া: {mayaSubtitle}
+            </p>
+          ) : (
+            <p className="text-xs text-slate-300 text-center leading-snug">
+              {statusMessage}
+            </p>
+          )}
         </div>
       </main>
 
-      {/* নিচের এক-ট্যাপ লাইভ ভয়েস বাটন */}
-      <footer className="relative z-10 pb-6 pt-2 flex flex-col items-center gap-2">
+      {/* নিচের ভিশন + এক-ট্যাপ লাইভ কল ডক */}
+      <footer className="relative z-10 pb-5 pt-1 flex items-center justify-center gap-5">
+        <button
+          onClick={() => void handleToggleScreenScan()}
+          className={`flex flex-col items-center justify-center w-12 h-12 rounded-2xl border transition active:scale-90 ${
+            screenScanActive
+              ? "bg-cyan-500/25 border-cyan-400 text-cyan-300 shadow-[0_0_16px_rgba(0,240,255,0.45)]"
+              : "bg-slate-900/75 border-white/15 text-slate-300"
+          }`}
+          title="স্ক্রিন স্ক্যান"
+        >
+          <Monitor className="w-5 h-5" />
+          <span className="text-[9px] mt-0.5">স্ক্রিন</span>
+        </button>
+
         <button
           onClick={handleToggleMic}
           className={`w-16 h-16 rounded-full bg-gradient-to-br ${micBtnColor} text-slate-950 grid place-items-center active:scale-90 transition-transform`}
@@ -336,11 +571,19 @@ export default function App() {
             <Mic className="w-7 h-7" />
           )}
         </button>
-        <span className="text-[11px] text-slate-400">
-          {assistantState === "IDLE" || assistantState === "ERROR"
-            ? "লাইভ কথা শুরু করতে ট্যাপ করো"
-            : "কল বন্ধ করতে আবার ট্যাপ করো"}
-        </span>
+
+        <button
+          onClick={() => void handleToggleCamera()}
+          className={`flex flex-col items-center justify-center w-12 h-12 rounded-2xl border transition active:scale-90 ${
+            cameraActive
+              ? "bg-pink-500/25 border-pink-400 text-pink-300 shadow-[0_0_16px_rgba(255,77,148,0.45)]"
+              : "bg-slate-900/75 border-white/15 text-slate-300"
+          }`}
+          title="ক্যামেরা ভিশন"
+        >
+          <Camera className="w-5 h-5" />
+          <span className="text-[9px] mt-0.5">ক্যামেরা</span>
+        </button>
       </footer>
 
       <SettingsModal
