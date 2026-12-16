@@ -12,6 +12,10 @@ export interface ToolExecutionResult {
   message?: string;
   error?: string;
   text?: string;
+  content?: string;
+  folderName?: string;
+  hasFolder?: boolean;
+  files?: string[];
   contacts?: Array<{ name: string; phone: string }>;
 }
 
@@ -47,6 +51,14 @@ interface MayaNativePlugin {
   copyToClipboard(options: { text: string }): Promise<ToolExecutionResult>;
   readClipboard(): Promise<ToolExecutionResult>;
   openSpecificSetting(options: { settingName: string }): Promise<ToolExecutionResult>;
+  pickProjectFolder(): Promise<ToolExecutionResult>;
+  getSelectedFolderInfo(): Promise<ToolExecutionResult>;
+  listProjectFiles(): Promise<ToolExecutionResult>;
+  readProjectFile(options: { filePath: string }): Promise<ToolExecutionResult>;
+  writeProjectFile(options: {
+    filePath: string;
+    content: string;
+  }): Promise<ToolExecutionResult>;
   addListener(
     eventName: "screenFrame",
     listenerFunc: (data: { imageBase64: string }) => void
@@ -124,6 +136,69 @@ export async function subscribeScreenFrames(
       onFrame(payload.imageBase64);
     }
   });
+}
+
+// =========================================================================
+// 📁 লোকাল প্রজেক্ট ফোল্ডার ব্রিজ (Android Storage Access Framework)
+// =========================================================================
+export async function pickLocalProjectFolder(): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "pickProjectFolder",
+      error: "Local folder picking is supported inside the Android APK."
+    };
+  }
+  return await MayaNative.pickProjectFolder();
+}
+
+export async function getLocalProjectFolderInfo(): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "getSelectedFolderInfo",
+      hasFolder: false
+    };
+  }
+  return await MayaNative.getSelectedFolderInfo();
+}
+
+export async function listLocalProjectFiles(): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "listProjectFiles",
+      error: "Local project folder access requires the installed Android APK."
+    };
+  }
+  return await MayaNative.listProjectFiles();
+}
+
+export async function readLocalProjectFile(
+  filePath: string
+): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "readProjectFile",
+      error: "Local project folder access requires the installed Android APK."
+    };
+  }
+  return await MayaNative.readProjectFile({ filePath });
+}
+
+export async function writeLocalProjectFile(
+  filePath: string,
+  content: string
+): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "writeProjectFile",
+      error: "Local project folder access requires the installed Android APK."
+    };
+  }
+  return await MayaNative.writeProjectFile({ filePath, content });
 }
 
 export async function executeDeviceTool(
