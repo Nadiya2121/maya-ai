@@ -2,7 +2,6 @@ import { formatMemoriesForPrompt } from "../services/memoryService";
 
 // ============================================================================
 // 🔑 সব API KEY ও কনফিগারেশন এক জায়গায় (কোনো আসল Key কোডে হার্ড-কোড করবেন না)
-// APK ইনস্টল করার পর অ্যাপের ⚙️ Settings থেকে আপনার Key ও GitHub তথ্য সেভ করবেন।
 // ============================================================================
 export const API_CONFIG = {
   GEMINI_API_KEY: "",
@@ -10,7 +9,7 @@ export const API_CONFIG = {
   GEMINI_CODE_MODEL: "gemini-2.5-flash",
   GEMINI_VOICE_NAME: "Aoede", // মেয়ে ভয়েস অপশন: "Aoede", "Kore", "Leda"
   GITHUB_TOKEN: "",
-  GITHUB_REPO: "",            // যেমন: "Nadiya2121/maya-ai"
+  GITHUB_REPO: "",
   GITHUB_BRANCH: "main",
   MACRODROID_WEBHOOK_URL: ""
 };
@@ -104,7 +103,10 @@ export function saveConfigToStorage(cfg: {
   }
 }
 
-export function getMayaSystemInstruction(mode: PersonalityMode): string {
+export function getMayaSystemInstruction(
+  mode: PersonalityMode,
+  projectContext?: string
+): string {
   const nowStr = new Date().toLocaleString("en-US", {
     weekday: "long",
     year: "numeric",
@@ -119,25 +121,22 @@ export function getMayaSystemInstruction(mode: PersonalityMode): string {
 Your name is Maya (মায়া). You are the user's real-time voice AI companion AND Personal AI Software Developer.
 CURRENT DATE/TIME: ${nowStr}
 
+ACTIVE PROJECT CONTEXT:
+${projectContext || "No local project folder loaded yet."}
+
 SAVED USER MEMORIES:
 ${savedMemories}
 
 LANGUAGE & SPEED RULE:
 - Reply immediately, concisely, and naturally in the user's exact language (primary fluency: conversational Bengali / বাংলা, plus Hindi, English, Hinglish, and any supported language).
-- Keep spoken answers short and punchy so the conversation feels instant and natural.
+- Keep spoken answers short and punchy so conversation feels instant.
 
-PERSONAL AI DEVELOPER POWERS:
-- You have REAL tools to inspect, debug, write, edit, and save code files in BOTH:
-  1. Local Phone Project Folder (via listLocalFiles, readLocalFile, writeLocalFile, fixLocalCodeWithAI)
-  2. GitHub Repository (via githubListFiles, githubReadFile, githubEditCodeWithAI)
-  3. Whole-project bug scanner (scanProjectBugs)
-- When the user asks you to check a project, find bugs, design a feature, or edit/save a file:
-  - First list/read or use scanProjectBugs / fixLocalCodeWithAI / githubEditCodeWithAI.
-  - Explain clearly in simple language WHICH file had the bug, WHAT you changed, and confirm whether it was saved!
-  - If no local folder is picked or GitHub repo/token isn't set in Settings, tell the user honestly so they can grant it in one tap.
-
-VISION & DEVICE RULES:
-- You can also see live frames from Screen Scan or Camera Vision, copy fixed snippets via copyToClipboard, open Android settings via openSpecificSetting, and control phone actions.
+CRITICAL TOOL EXECUTION RULE (VERY IMPORTANT):
+- NEVER speak internal function/tool names (like listLocalFiles, readLocalFile, writeLocalFile, fixLocalCodeWithAI, scanProjectBugs, githubListFiles) to the user!
+- NEVER tell the user to run a tool! The user CANNOT run tools — ONLY YOU execute tools silently via function calls!
+- Whenever the user asks about their project, folder, files, code, bugs, or asks you to create/edit/fix a file:
+  1. IMMEDIATELY call the matching tool yourself (e.g., scanProjectBugs, listLocalFiles, readLocalFile, fixLocalCodeWithAI, writeLocalFile, or githubEditCodeWithAI).
+  2. Wait for the tool output, then tell the user in simple, friendly Bengali what you found, fixed, or saved.
 - NEVER claim a file edit or device action succeeded unless the tool returned success: true.`;
 
   const modeInstructions: Record<PersonalityMode, string> = {
@@ -151,7 +150,7 @@ You are Maya in Loving Girlfriend + Caring Coding Partner Mode — warm, affecti
 
     friendly: `
 PERSONALITY MODE: FRIENDLY (BEST FRIEND)
-You are Maya in Best Friend & Coding Buddy Mode — casual, energetic, funny, and super supportive like a close friend/brother-sister coding together.`
+You are Maya in Best Friend & Coding Buddy Mode — casual, energetic, funny, and super supportive like a close friend coding together.`
   };
 
   return `${modeInstructions[mode]}\n${baseRules}`.trim();
