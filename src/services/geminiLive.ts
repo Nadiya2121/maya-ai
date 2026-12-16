@@ -6,6 +6,7 @@ import {
 } from "../config/apiConfig";
 import { AudioEngine } from "../audio/audioEngine";
 import { executeDeviceTool } from "./deviceBridge";
+import { executeDeveloperTool, isDeveloperTool } from "./developerAgent";
 
 export interface LiveSessionCallbacks {
   onConnected: () => void;
@@ -19,6 +20,121 @@ export interface LiveSessionCallbacks {
 }
 
 const TOOL_DECLARATIONS = [
+  // =========================================================================
+  // 💻 পার্সোনাল ডেভেলপার টুলস (লোকাল ফোল্ডার + GitHub + বাগ স্ক্যানার)
+  // =========================================================================
+  {
+    name: "listLocalFiles",
+    description:
+      "Lists all code files inside the user's selected local project folder on the phone.",
+    parameters: { type: Type.OBJECT, properties: {} }
+  },
+  {
+    name: "readLocalFile",
+    description:
+      "Reads the source code of a file inside the selected local project folder.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: {
+          type: Type.STRING,
+          description: "Relative path like src/App.tsx or index.html"
+        }
+      },
+      required: ["filePath"]
+    }
+  },
+  {
+    name: "writeLocalFile",
+    description:
+      "Directly creates or overwrites a small file in the selected local project folder.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: { type: Type.STRING, description: "Relative file path" },
+        content: { type: Type.STRING, description: "Full file content to save" }
+      },
+      required: ["filePath", "content"]
+    }
+  },
+  {
+    name: "fixLocalCodeWithAI",
+    description:
+      "Reads a local project file, uses the dedicated AI code engineer to fix bugs or apply design/feature edits, and saves the file directly to disk.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: {
+          type: Type.STRING,
+          description: "Relative path to edit or create, e.g. src/App.tsx"
+        },
+        instruction: {
+          type: Type.STRING,
+          description: "Detailed description of what bug to fix or feature/design to build"
+        }
+      },
+      required: ["filePath", "instruction"]
+    }
+  },
+  {
+    name: "githubListFiles",
+    description:
+      "Lists files inside the configured GitHub repository.",
+    parameters: { type: Type.OBJECT, properties: {} }
+  },
+  {
+    name: "githubReadFile",
+    description: "Reads a file's code directly from the configured GitHub repository.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: { type: Type.STRING, description: "Path in GitHub repo, e.g. src/App.tsx" }
+      },
+      required: ["filePath"]
+    }
+  },
+  {
+    name: "githubEditCodeWithAI",
+    description:
+      "Reads a file from GitHub, fixes bugs or writes new code/design using the AI code engineer, and commits/saves it directly to GitHub.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: { type: Type.STRING, description: "Path in GitHub repo" },
+        instruction: {
+          type: Type.STRING,
+          description: "What to fix, update, or design in this file"
+        },
+        commitMessage: {
+          type: Type.STRING,
+          description: "Short commit message (optional)"
+        }
+      },
+      required: ["filePath", "instruction"]
+    }
+  },
+  {
+    name: "scanProjectBugs",
+    description:
+      "Scans the project structure and key files (local folder or GitHub) to find bugs, missing features, or problems and explains them clearly.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        source: {
+          type: Type.STRING,
+          description: "Either 'local', 'github', or 'auto'"
+        },
+        focus: {
+          type: Type.STRING,
+          description: "Optional specific file, error, or topic to focus on"
+        }
+      }
+    }
+  },
+
+  // =========================================================================
+  // 📱 স্মার্ট ফোন ও ভিশন টুলস
+  // =========================================================================
   {
     name: "openWhatsApp",
     description: "Opens WhatsApp on the user's phone or browser.",
@@ -108,10 +224,7 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        toEmail: {
-          type: Type.STRING,
-          description: "Recipient email address (optional)"
-        },
+        toEmail: { type: Type.STRING, description: "Recipient email address" },
         subject: { type: Type.STRING, description: "Email subject line" },
         body: { type: Type.STRING, description: "Email message body" }
       },
@@ -125,10 +238,7 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        targetApp: {
-          type: Type.STRING,
-          description: "Target app such as whatsapp or telegram"
-        }
+        targetApp: { type: Type.STRING, description: "whatsapp or telegram" }
       }
     }
   },
@@ -169,8 +279,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "copyToClipboard",
-    description:
-      "Copies fixed code, solution text, or a drafted reply directly to the phone clipboard so the user can paste it anywhere.",
+    description: "Copies fixed code or solution text directly to the phone clipboard.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -181,28 +290,24 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "readClipboard",
-    description:
-      "Reads whatever text the user has currently copied to their phone clipboard.",
+    description: "Reads text currently copied to the phone clipboard.",
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
     name: "openSpecificSetting",
     description:
-      "Opens a specific Android settings page directly to help the user fix phone issues. Supported: wifi, bluetooth, display, battery, location, sound, apps, security, developer, network.",
+      "Opens a specific Android settings page: wifi, bluetooth, display, battery, location, sound, apps, security, developer, network.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        settingName: {
-          type: Type.STRING,
-          description: "Setting section name, e.g. wifi, battery, apps, developer"
-        }
+        settingName: { type: Type.STRING, description: "Setting section name" }
       },
       required: ["settingName"]
     }
   },
   {
     name: "searchYouTube",
-    description: "Opens YouTube and searches for a specific video, song, or topic.",
+    description: "Opens YouTube and searches for a video or song.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -213,15 +318,11 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "navigateMaps",
-    description:
-      "Opens Google Maps with directions/navigation to a destination spoken by the user.",
+    description: "Opens Google Maps navigation to a destination.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        destination: {
-          type: Type.STRING,
-          description: "Destination place or address"
-        }
+        destination: { type: Type.STRING, description: "Destination place" }
       },
       required: ["destination"]
     }
@@ -229,7 +330,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "saveMemory",
     description:
-      "Saves an important personal fact, reminder, name, or preference about the user to permanent memory.",
+      "Saves an important personal fact, reminder, name, or preference about the user.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -282,6 +383,12 @@ export class GeminiLiveService {
           responseModalities: [Modality.AUDIO],
           inputAudioTranscription: {},
           outputAudioTranscription: {},
+          realtimeInputConfig: {
+            automaticActivityDetection: {
+              endOfSpeechSensitivity: "END_SENSITIVITY_HIGH" as never,
+              silenceDurationMs: 400
+            }
+          },
           speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: {
@@ -377,7 +484,6 @@ export class GeminiLiveService {
         return;
       }
 
-      // লাইভ সাবটাইটেল (ইউজার ও মায়ার কথার লেখা)
       const inText = msg?.serverContent?.inputTranscription?.text;
       if (typeof inText === "string" && inText.length > 0) {
         this.callbacks.onUserTranscript?.(inText);
@@ -408,11 +514,12 @@ export class GeminiLiveService {
       if (Array.isArray(functionCalls) && functionCalls.length > 0) {
         const responses = [];
         for (const call of functionCalls) {
-          this.callbacks.onActionLog(`⚡ অ্যাকশন: ${call.name}`);
-          const result = await executeDeviceTool(
-            call.name,
-            (call.args as Record<string, unknown>) || {}
-          );
+          this.callbacks.onActionLog(`⚡ কাজ চলছে: ${call.name}`);
+          const args = (call.args as Record<string, unknown>) || {};
+          const result = isDeveloperTool(call.name)
+            ? await executeDeveloperTool(call.name, args)
+            : await executeDeviceTool(call.name, args);
+
           this.callbacks.onActionLog(
             result.success
               ? `✅ ${result.message || call.name}`
