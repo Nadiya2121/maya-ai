@@ -1,4 +1,8 @@
-import { Capacitor, registerPlugin } from "@capacitor/core";
+import {
+  Capacitor,
+  registerPlugin,
+  type PluginListenerHandle
+} from "@capacitor/core";
 import { getEffectiveConfig } from "../config/apiConfig";
 import { addMemory } from "./memoryService";
 
@@ -7,8 +11,8 @@ export interface ToolExecutionResult {
   action: string;
   message?: string;
   error?: string;
+  text?: string;
   contacts?: Array<{ name: string; phone: string }>;
-  notifications?: Array<{ app: string; title: string; text: string; time: string }>;
 }
 
 interface MayaNativePlugin {
@@ -37,9 +41,16 @@ interface MayaNativePlugin {
     minute: number;
     label: string;
   }): Promise<ToolExecutionResult>;
-  readNotifications(): Promise<ToolExecutionResult>;
-  openNotificationSettings(): Promise<ToolExecutionResult>;
   toggleFloatingBubble(options: { enable: boolean }): Promise<ToolExecutionResult>;
+  startScreenScan(): Promise<ToolExecutionResult>;
+  stopScreenScan(): Promise<ToolExecutionResult>;
+  copyToClipboard(options: { text: string }): Promise<ToolExecutionResult>;
+  readClipboard(): Promise<ToolExecutionResult>;
+  openSpecificSetting(options: { settingName: string }): Promise<ToolExecutionResult>;
+  addListener(
+    eventName: "screenFrame",
+    listenerFunc: (data: { imageBase64: string }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const MayaNative = registerPlugin<MayaNativePlugin>("MayaNative");
@@ -73,17 +84,6 @@ export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 }
 
-export async function openNotificationPermissionSettings(): Promise<ToolExecutionResult> {
-  if (!isNativeAndroid()) {
-    return {
-      success: false,
-      action: "openNotificationSettings",
-      error: "Notification access is only supported in the Android APK."
-    };
-  }
-  return await MayaNative.openNotificationSettings();
-}
-
 export async function setFloatingBubbleEnabled(
   enable: boolean
 ): Promise<ToolExecutionResult> {
@@ -95,6 +95,35 @@ export async function setFloatingBubbleEnabled(
     };
   }
   return await MayaNative.toggleFloatingBubble({ enable });
+}
+
+export async function startNativeScreenScan(): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "startScreenScan",
+      error: "Full screen scan across other apps requires the Android APK."
+    };
+  }
+  return await MayaNative.startScreenScan();
+}
+
+export async function stopNativeScreenScan(): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return { success: true, action: "stopScreenScan" };
+  }
+  return await MayaNative.stopScreenScan();
+}
+
+export async function subscribeScreenFrames(
+  onFrame: (base64Jpeg: string) => void
+): Promise<PluginListenerHandle | null> {
+  if (!isNativeAndroid()) return null;
+  return await MayaNative.addListener("screenFrame", (payload) => {
+    if (payload?.imageBase64) {
+      onFrame(payload.imageBase64);
+    }
+  });
 }
 
 export async function executeDeviceTool(
@@ -154,11 +183,23 @@ export async function executeDeviceTool(
           String(args.label || "Maya Alarm")
         );
 
-      case "readNotifications":
-        return await handleReadNotifications();
-
       case "toggleFloatingBubble":
         return await setFloatingBubbleEnabled(Boolean(args.enable ?? true));
+
+      case "copyToClipboard":
+        return await handleCopyToClipboard(String(args.text || ""));
+
+      case "readClipboard":
+        return await handleReadClipboard();
+
+      case "openSpecificSetting":
+        return await handleOpenSpecificSetting(String(args.settingName || ""));
+
+      case "searchYouTube":
+        return await handleSearchYouTube(String(args.query || ""));
+
+      case "navigateMaps":
+        return await handleNavigateMaps(String(args.destination || ""));
 
       case "saveMemory": {
         const fact = String(args.fact || "").trim();
@@ -296,7 +337,7 @@ async function handleSendWhatsAppMessage(
     ? {
         success: true,
         action: "sendWhatsAppMessage",
-        message: "Opened WhatsApp with your message ready."
+        message: "Opened WhatsApp with message ready."
       }
     : { success: false, action: "sendWhatsAppMessage", error: "Popup blocked." };
 }
@@ -354,8 +395,7 @@ async function handleSendVoiceMessage(
   return {
     success: false,
     action: "sendVoiceMessage",
-    error:
-      "Recording and sharing a voice note directly to WhatsApp/Telegram requires the Android APK."
+    error: "Recording and sharing a voice note requires the Android APK."
   };
 }
 
@@ -394,13 +434,62 @@ async function handleSetAlarm(
   return await MayaNative.setAlarm({ hour, minute, label });
 }
 
-async function handleReadNotifications(): Promise<ToolExecutionResult> {
+async function handleCopyToClipboard(text: string): Promise<ToolExecutionResult> {
+  const clean = text.trim();
+  if (!clean) {
+    return { success: false, action: "copyToClipboard", error: "Nothing to copy." };
+  }
+  if (isNativeAndroid()) {
+    return await MayaNative.copyToClipboard({ text: clean });
+  }
+  await navigator.clipboard.writeText(clean);
+  return {
+    success: true,
+    action: "copyToClipboard",
+    message: "Copied solution text to clipboard."
+  };
+}
+
+async function handleReadClipboard(): Promise<ToolExecutionResult> {
+  if (isNativeAndroid()) {
+    return await MayaNative.readClipboard();
+  }
+  const txt = await navigator.clipboard.readText();
+  return txt
+    ? { success: true, action: "readClipboard", text: txt, message: "Read clipboard." }
+    : { success: false, action: "readClipboard", error: "Clipboard is empty." };
+}
+
+async function handleOpenSpecificSetting(
+  settingName: string
+): Promise<ToolExecutionResult> {
+  const clean = settingName.trim().toLowerCase();
   if (!isNativeAndroid()) {
     return {
       success: false,
-      action: "readNotifications",
-      error: "Reading phone notifications requires the installed Android APK."
+      action: "openSpecificSetting",
+      error: "Opening phone settings requires the Android APK."
     };
   }
-  return await MayaNative.readNotifications();
+  return await MayaNative.openSpecificSetting({ settingName: clean });
+}
+
+async function handleSearchYouTube(query: string): Promise<ToolExecutionResult> {
+  const q = query.trim();
+  if (!q) {
+    return await handleOpenApp("youtube");
+  }
+  const url = `https://www.youtube.com/results?search_query=${encodeURIComponent(q)}`;
+  return await handleOpenUrl(url);
+}
+
+async function handleNavigateMaps(
+  destination: string
+): Promise<ToolExecutionResult> {
+  const dest = destination.trim();
+  if (!dest) {
+    return await handleOpenApp("maps");
+  }
+  const url = `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(dest)}`;
+  return await handleOpenUrl(url);
 }
