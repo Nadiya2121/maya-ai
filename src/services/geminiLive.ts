@@ -13,13 +13,15 @@ export interface LiveSessionCallbacks {
   onError: (message: string) => void;
   onActionLog: (message: string) => void;
   onInterrupted: () => void;
+  onUserTranscript?: (chunk: string) => void;
+  onMayaTranscript?: (chunk: string) => void;
+  onTurnComplete?: () => void;
 }
 
 const TOOL_DECLARATIONS = [
   {
     name: "openWhatsApp",
-    description:
-      "Opens WhatsApp on the user's phone or browser when the user asks to launch WhatsApp.",
+    description: "Opens WhatsApp on the user's phone or browser.",
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
@@ -36,7 +38,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "openUrl",
-    description: "Opens a safe https website or Google search URL.",
+    description: "Opens a safe https website URL.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -59,7 +61,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "callContact",
     description:
-      "Searches device contacts by name (e.g. Mom, Dad, Rahul) and initiates a call if one exact contact matches.",
+      "Searches device contacts by name and initiates a call if one exact contact matches.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -79,18 +81,14 @@ const TOOL_DECLARATIONS = [
           type: Type.STRING,
           description: "Recipient contact name or phone number"
         },
-        message: {
-          type: Type.STRING,
-          description: "The text message to send"
-        }
+        message: { type: Type.STRING, description: "Text message to send" }
       },
       required: ["contactOrPhone", "message"]
     }
   },
   {
     name: "sendSMS",
-    description:
-      "Prepares an SMS text message to a contact name or phone number.",
+    description: "Prepares an SMS text message to a contact or phone number.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -98,10 +96,7 @@ const TOOL_DECLARATIONS = [
           type: Type.STRING,
           description: "Recipient contact name or phone number"
         },
-        message: {
-          type: Type.STRING,
-          description: "SMS body text"
-        }
+        message: { type: Type.STRING, description: "SMS body text" }
       },
       required: ["contactOrPhone", "message"]
     }
@@ -115,10 +110,10 @@ const TOOL_DECLARATIONS = [
       properties: {
         toEmail: {
           type: Type.STRING,
-          description: "Recipient email address (can be empty if user will pick in Gmail)"
+          description: "Recipient email address (optional)"
         },
         subject: { type: Type.STRING, description: "Email subject line" },
-        body: { type: Type.STRING, description: "Full email message body" }
+        body: { type: Type.STRING, description: "Email message body" }
       },
       required: ["subject", "body"]
     }
@@ -126,13 +121,13 @@ const TOOL_DECLARATIONS = [
   {
     name: "sendVoiceMessage",
     description:
-      "Opens the native voice-note recorder on the phone so the user can record an audio clip and share it directly to WhatsApp or Telegram.",
+      "Opens the native voice-note recorder so the user can record an audio clip and share it directly to WhatsApp or Telegram.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         targetApp: {
           type: Type.STRING,
-          description: "Target messaging app such as whatsapp or telegram"
+          description: "Target app such as whatsapp or telegram"
         }
       }
     }
@@ -143,10 +138,7 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        enable: {
-          type: Type.BOOLEAN,
-          description: "true to turn torch on, false to turn off"
-        }
+        enable: { type: Type.BOOLEAN, description: "true for on, false for off" }
       },
       required: ["enable"]
     }
@@ -165,12 +157,6 @@ const TOOL_DECLARATIONS = [
     }
   },
   {
-    name: "readNotifications",
-    description:
-      "Reads recent incoming phone notifications (WhatsApp, Messenger, SMS) captured by the notification listener.",
-    parameters: { type: Type.OBJECT, properties: {} }
-  },
-  {
     name: "toggleFloatingBubble",
     description: "Shows or hides the floating Maya overlay button on screen.",
     parameters: {
@@ -182,16 +168,72 @@ const TOOL_DECLARATIONS = [
     }
   },
   {
-    name: "saveMemory",
+    name: "copyToClipboard",
     description:
-      "Saves an important personal fact, reminder, name, or preference about the user to permanent local memory.",
+      "Copies fixed code, solution text, or a drafted reply directly to the phone clipboard so the user can paste it anywhere.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        fact: {
+        text: { type: Type.STRING, description: "Exact text or code to copy" }
+      },
+      required: ["text"]
+    }
+  },
+  {
+    name: "readClipboard",
+    description:
+      "Reads whatever text the user has currently copied to their phone clipboard.",
+    parameters: { type: Type.OBJECT, properties: {} }
+  },
+  {
+    name: "openSpecificSetting",
+    description:
+      "Opens a specific Android settings page directly to help the user fix phone issues. Supported: wifi, bluetooth, display, battery, location, sound, apps, security, developer, network.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        settingName: {
           type: Type.STRING,
-          description: "Concise fact to remember about the user"
+          description: "Setting section name, e.g. wifi, battery, apps, developer"
         }
+      },
+      required: ["settingName"]
+    }
+  },
+  {
+    name: "searchYouTube",
+    description: "Opens YouTube and searches for a specific video, song, or topic.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: "YouTube search query" }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    name: "navigateMaps",
+    description:
+      "Opens Google Maps with directions/navigation to a destination spoken by the user.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        destination: {
+          type: Type.STRING,
+          description: "Destination place or address"
+        }
+      },
+      required: ["destination"]
+    }
+  },
+  {
+    name: "saveMemory",
+    description:
+      "Saves an important personal fact, reminder, name, or preference about the user to permanent memory.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        fact: { type: Type.STRING, description: "Concise fact to remember" }
       },
       required: ["fact"]
     }
@@ -227,10 +269,19 @@ export class GeminiLiveService {
     try {
       const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
 
+      const tools: Array<Record<string, unknown>> = [
+        { functionDeclarations: TOOL_DECLARATIONS }
+      ];
+      if (cfg.googleSearchEnabled) {
+        tools.push({ googleSearch: {} });
+      }
+
       const session = await ai.live.connect({
         model: cfg.geminiLiveModel,
         config: {
           responseModalities: [Modality.AUDIO],
+          inputAudioTranscription: {},
+          outputAudioTranscription: {},
           speechConfig: {
             voiceConfig: {
               prebuiltVoiceConfig: {
@@ -241,7 +292,7 @@ export class GeminiLiveService {
           systemInstruction: {
             parts: [{ text: getMayaSystemInstruction(mode) }]
           },
-          tools: [{ functionDeclarations: TOOL_DECLARATIONS }]
+          tools
         },
         callbacks: {
           onopen: () => {
@@ -293,6 +344,20 @@ export class GeminiLiveService {
     }
   }
 
+  public sendVideoFrame(base64Jpeg: string): void {
+    if (!this.session) return;
+    try {
+      this.session.sendRealtimeInput({
+        video: {
+          data: base64Jpeg,
+          mimeType: "image/jpeg"
+        }
+      });
+    } catch (err) {
+      console.error("[GeminiLive] Failed sending video frame:", err);
+    }
+  }
+
   public disconnect(): void {
     this.isConnecting = false;
     this.audioEngine.clearPlaybackQueue();
@@ -310,6 +375,21 @@ export class GeminiLiveService {
         this.audioEngine.clearPlaybackQueue();
         this.callbacks.onInterrupted();
         return;
+      }
+
+      // লাইভ সাবটাইটেল (ইউজার ও মায়ার কথার লেখা)
+      const inText = msg?.serverContent?.inputTranscription?.text;
+      if (typeof inText === "string" && inText.length > 0) {
+        this.callbacks.onUserTranscript?.(inText);
+      }
+
+      const outText = msg?.serverContent?.outputTranscription?.text;
+      if (typeof outText === "string" && outText.length > 0) {
+        this.callbacks.onMayaTranscript?.(outText);
+      }
+
+      if (msg?.serverContent?.turnComplete) {
+        this.callbacks.onTurnComplete?.();
       }
 
       const parts = msg?.serverContent?.modelTurn?.parts;
