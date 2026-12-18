@@ -5,6 +5,11 @@ import {
 } from "@capacitor/core";
 import { getEffectiveConfig } from "../config/apiConfig";
 import { addMemory } from "./memoryService";
+import {
+  addTask,
+  completeTaskByQuery,
+  getTasks
+} from "./taskService";
 
 export interface ToolExecutionResult {
   success: boolean;
@@ -23,6 +28,7 @@ interface MayaNativePlugin {
   openWhatsApp(): Promise<ToolExecutionResult>;
   openApp(options: { appName: string }): Promise<ToolExecutionResult>;
   openUrl(options: { url: string }): Promise<ToolExecutionResult>;
+  goHome(): Promise<ToolExecutionResult>;
   makeCall(options: { phoneNumber: string }): Promise<ToolExecutionResult>;
   callContact(options: { contactName: string }): Promise<ToolExecutionResult>;
   sendWhatsAppMessage(options: {
@@ -46,6 +52,10 @@ interface MayaNativePlugin {
     label: string;
   }): Promise<ToolExecutionResult>;
   toggleFloatingBubble(options: { enable: boolean }): Promise<ToolExecutionResult>;
+  updateFloatingHud(options: {
+    statusText: string;
+    muted: boolean;
+  }): Promise<ToolExecutionResult>;
   startScreenScan(): Promise<ToolExecutionResult>;
   stopScreenScan(): Promise<ToolExecutionResult>;
   copyToClipboard(options: { text: string }): Promise<ToolExecutionResult>;
@@ -63,6 +73,10 @@ interface MayaNativePlugin {
     eventName: "screenFrame",
     listenerFunc: (data: { imageBase64: string }) => void
   ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "hudAction",
+    listenerFunc: (data: { action: "mute_toggle" | "terminate" }) => void
+  ): Promise<PluginListenerHandle>;
 }
 
 const MayaNative = registerPlugin<MayaNativePlugin>("MayaNative");
@@ -72,6 +86,7 @@ const ALLOWED_APPS = [
   "youtube",
   "instagram",
   "facebook",
+  "playstore",
   "maps",
   "chrome",
   "spotify",
@@ -86,6 +101,7 @@ const WEB_APP_URLS: Record<string, string> = {
   youtube: "https://www.youtube.com",
   instagram: "https://www.instagram.com",
   facebook: "https://www.facebook.com",
+  playstore: "https://play.google.com/store",
   maps: "https://maps.google.com",
   spotify: "https://open.spotify.com",
   telegram: "https://web.telegram.org",
@@ -103,10 +119,33 @@ export async function setFloatingBubbleEnabled(
     return {
       success: false,
       action: "toggleFloatingBubble",
-      error: "Floating Maya Bubble is only supported in the Android APK."
+      error: "Floating Maya HUD is only supported in the Android APK."
     };
   }
   return await MayaNative.toggleFloatingBubble({ enable });
+}
+
+export async function syncFloatingHudState(
+  statusText: string,
+  muted: boolean
+): Promise<void> {
+  if (!isNativeAndroid()) return;
+  try {
+    await MayaNative.updateFloatingHud({ statusText, muted });
+  } catch {
+    // service may not be active
+  }
+}
+
+export async function subscribeHudActions(
+  onAction: (action: "mute_toggle" | "terminate") => void
+): Promise<PluginListenerHandle | null> {
+  if (!isNativeAndroid()) return null;
+  return await MayaNative.addListener("hudAction", (payload) => {
+    if (payload?.action) {
+      onAction(payload.action);
+    }
+  });
 }
 
 export async function startNativeScreenScan(): Promise<ToolExecutionResult> {
@@ -138,9 +177,6 @@ export async function subscribeScreenFrames(
   });
 }
 
-// =========================================================================
-// 📁 লোকাল প্রজেক্ট ফোল্ডার ব্রিজ (Android Storage Access Framework)
-// =========================================================================
 export async function pickLocalProjectFolder(): Promise<ToolExecutionResult> {
   if (!isNativeAndroid()) {
     return {
@@ -218,6 +254,9 @@ export async function executeDeviceTool(
       case "openUrl":
         return await handleOpenUrl(String(args.url || ""));
 
+      case "goHome":
+        return await handleGoHome();
+
       case "makeCall":
         return await handleMakeCall(String(args.phoneNumber || ""));
 
@@ -276,6 +315,41 @@ export async function executeDeviceTool(
       case "navigateMaps":
         return await handleNavigateMaps(String(args.destination || ""));
 
+      case "addTask": {
+        const title = String(args.title || "").trim();
+        const res = addTask(title);
+        return {
+          success: res.added,
+          action: "addTask",
+          message: res.added ? `টাস্ক যোগ হয়েছে: ${title}` : "টাস্কটি আগে থেকেই আছে বা খালি।"
+        };
+      }
+
+      case "completeTask": {
+        const query = String(args.query || "").trim();
+        const res = completeTaskByQuery(query);
+        return {
+          success: res.updated,
+          action: "completeTask",
+          message: res.updated
+            ? `টাস্ক সম্পন্ন হয়েছে: ${res.task?.title}`
+            : `খুঁজে পাওয়া যায়নি: ${query}`
+        };
+      }
+
+      case "listTasks": {
+        const list = getTasks();
+        const open = list.filter((t) => !t.done);
+        return {
+          success: true,
+          action: "listTasks",
+          message:
+            open.length > 0
+              ? `${open.length}টি কাজ বাকি আছে: ${open.map((t) => t.title).join(", ")}`
+              : "আজকের সব কাজ সম্পন্ন বা কোনো পেন্ডিং টাস্ক নেই।"
+        };
+      }
+
       case "saveMemory": {
         const fact = String(args.fact || "").trim();
         if (!fact) {
@@ -305,6 +379,17 @@ export async function executeDeviceTool(
   }
 }
 
+async function handleGoHome(): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "goHome",
+      error: "Going to Android home screen requires the Android APK."
+    };
+  }
+  return await MayaNative.goHome();
+}
+
 async function handleOpenWhatsApp(): Promise<ToolExecutionResult> {
   if (isNativeAndroid()) return await MayaNative.openWhatsApp();
   const win = window.open("https://wa.me/", "_blank", "noopener,noreferrer");
@@ -314,7 +399,18 @@ async function handleOpenWhatsApp(): Promise<ToolExecutionResult> {
 }
 
 async function handleOpenApp(rawName: string): Promise<ToolExecutionResult> {
-  const appName = rawName.trim().toLowerCase();
+  const normalized = rawName.trim().toLowerCase().replace(/\s+/g, "");
+  const aliasMap: Record<string, string> = {
+    "googleplay": "playstore",
+    "play": "playstore",
+    "googlemaps": "maps",
+    "fb": "facebook",
+    "insta": "instagram",
+    "yt": "youtube",
+    "wa": "whatsapp"
+  };
+  const appName = aliasMap[normalized] || normalized;
+
   if (!ALLOWED_APPS.includes(appName)) {
     return {
       success: false,
