@@ -8,6 +8,12 @@ import { AudioEngine } from "../audio/audioEngine";
 import { executeDeviceTool, listLocalProjectFiles } from "./deviceBridge";
 import { executeDeveloperTool, isDeveloperTool } from "./developerAgent";
 
+export interface ResearchResultItem {
+  title: string;
+  content: string;
+  time: string;
+}
+
 export interface LiveSessionCallbacks {
   onConnected: () => void;
   onDisconnected: (reason?: string) => void;
@@ -17,9 +23,60 @@ export interface LiveSessionCallbacks {
   onUserTranscript?: (chunk: string) => void;
   onMayaTranscript?: (chunk: string) => void;
   onTurnComplete?: () => void;
+  onTasksChanged?: () => void;
+  onResearchResult?: (item: ResearchResultItem) => void;
 }
 
 const TOOL_DECLARATIONS = [
+  {
+    name: "goHome",
+    description:
+      "Takes the Android phone back to the Home Screen / launcher immediately.",
+    parameters: { type: Type.OBJECT, properties: {} }
+  },
+  {
+    name: "addTask",
+    description: "Adds a new task to the user's Today Tasks list.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING, description: "Short task description" }
+      },
+      required: ["title"]
+    }
+  },
+  {
+    name: "completeTask",
+    description: "Marks a task as completed/done in Today Tasks.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        query: { type: Type.STRING, description: "Task title or keyword" }
+      },
+      required: ["query"]
+    }
+  },
+  {
+    name: "listTasks",
+    description: "Lists all open pending tasks for today.",
+    parameters: { type: Type.OBJECT, properties: {} }
+  },
+  {
+    name: "showResearchResult",
+    description:
+      "Displays structured news, deep research, or code summary inside the on-screen Research Results card.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        title: { type: Type.STRING, description: "Headline or title" },
+        content: {
+          type: Type.STRING,
+          description: "Formatted bullet points, news highlights, or summary"
+        }
+      },
+      required: ["title", "content"]
+    }
+  },
   {
     name: "listLocalFiles",
     description:
@@ -33,10 +90,7 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        filePath: {
-          type: Type.STRING,
-          description: "Relative path like src/App.tsx or index.html"
-        }
+        filePath: { type: Type.STRING, description: "Relative file path" }
       },
       required: ["filePath"]
     }
@@ -49,7 +103,7 @@ const TOOL_DECLARATIONS = [
       type: Type.OBJECT,
       properties: {
         filePath: { type: Type.STRING, description: "Relative file path" },
-        content: { type: Type.STRING, description: "Full file content to save" }
+        content: { type: Type.STRING, description: "Full file content" }
       },
       required: ["filePath", "content"]
     }
@@ -57,18 +111,12 @@ const TOOL_DECLARATIONS = [
   {
     name: "fixLocalCodeWithAI",
     description:
-      "Reads a local project file, uses the dedicated AI code engineer to fix bugs or apply design/feature edits, and saves the file directly to disk.",
+      "Reads a local project file, fixes bugs or writes/designs code via AI code engineer, and saves the file directly to disk.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        filePath: {
-          type: Type.STRING,
-          description: "Relative path to edit or create, e.g. src/App.tsx or index.html"
-        },
-        instruction: {
-          type: Type.STRING,
-          description: "Detailed description of what bug to fix or feature/design to build"
-        }
+        filePath: { type: Type.STRING, description: "Relative file path" },
+        instruction: { type: Type.STRING, description: "Fix or feature request" }
       },
       required: ["filePath", "instruction"]
     }
@@ -80,7 +128,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "githubReadFile",
-    description: "Reads a file's code directly from the configured GitHub repository.",
+    description: "Reads a file's code directly from the GitHub repository.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -92,19 +140,13 @@ const TOOL_DECLARATIONS = [
   {
     name: "githubEditCodeWithAI",
     description:
-      "Reads a file from GitHub, fixes bugs or writes new code/design using the AI code engineer, and commits/saves it directly to GitHub.",
+      "Reads a file from GitHub, fixes bugs or writes code via AI code engineer, and commits/saves it directly to GitHub.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         filePath: { type: Type.STRING, description: "Path in GitHub repo" },
-        instruction: {
-          type: Type.STRING,
-          description: "What to fix, update, or design in this file"
-        },
-        commitMessage: {
-          type: Type.STRING,
-          description: "Short commit message (optional)"
-        }
+        instruction: { type: Type.STRING, description: "What to fix or add" },
+        commitMessage: { type: Type.STRING, description: "Optional commit note" }
       },
       required: ["filePath", "instruction"]
     }
@@ -112,30 +154,24 @@ const TOOL_DECLARATIONS = [
   {
     name: "scanProjectBugs",
     description:
-      "Scans the project structure and key files (local folder or GitHub) to find bugs, missing features, or problems and explains them clearly.",
+      "Scans the project files (local folder or GitHub) to find bugs or problems and summarizes them.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        source: {
-          type: Type.STRING,
-          description: "Either 'local', 'github', or 'auto'"
-        },
-        focus: {
-          type: Type.STRING,
-          description: "Optional specific file, error, or topic to focus on"
-        }
+        source: { type: Type.STRING, description: "'local', 'github', or 'auto'" },
+        focus: { type: Type.STRING, description: "Optional file or topic focus" }
       }
     }
   },
   {
     name: "openWhatsApp",
-    description: "Opens WhatsApp on the user's phone or browser.",
+    description: "Opens WhatsApp on the user's phone.",
     parameters: { type: Type.OBJECT, properties: {} }
   },
   {
     name: "openApp",
     description:
-      "Opens an allowed application: youtube, whatsapp, instagram, facebook, maps, chrome, spotify, telegram, camera, settings, or gmail.",
+      "Opens an allowed app: facebook, instagram, whatsapp, youtube, playstore, maps, chrome, spotify, telegram, camera, settings, or gmail.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -185,11 +221,8 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        contactOrPhone: {
-          type: Type.STRING,
-          description: "Recipient contact name or phone number"
-        },
-        message: { type: Type.STRING, description: "Text message to send" }
+        contactOrPhone: { type: Type.STRING, description: "Contact or phone" },
+        message: { type: Type.STRING, description: "Message text" }
       },
       required: ["contactOrPhone", "message"]
     }
@@ -200,25 +233,21 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        contactOrPhone: {
-          type: Type.STRING,
-          description: "Recipient contact name or phone number"
-        },
-        message: { type: Type.STRING, description: "SMS body text" }
+        contactOrPhone: { type: Type.STRING, description: "Contact or phone" },
+        message: { type: Type.STRING, description: "SMS text" }
       },
       required: ["contactOrPhone", "message"]
     }
   },
   {
     name: "sendEmail",
-    description:
-      "Writes and opens an email composer with recipient, subject, and body.",
+    description: "Writes and opens an email composer.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        toEmail: { type: Type.STRING, description: "Recipient email address" },
-        subject: { type: Type.STRING, description: "Email subject line" },
-        body: { type: Type.STRING, description: "Email message body" }
+        toEmail: { type: Type.STRING, description: "Recipient email" },
+        subject: { type: Type.STRING, description: "Subject" },
+        body: { type: Type.STRING, description: "Body" }
       },
       required: ["subject", "body"]
     }
@@ -226,7 +255,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "sendVoiceMessage",
     description:
-      "Opens the native voice-note recorder so the user can record an audio clip and share it directly to WhatsApp or Telegram.",
+      "Opens the native voice-note recorder so the user can record and share an audio clip to WhatsApp or Telegram.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -236,7 +265,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "toggleFlashlight",
-    description: "Turns the Android phone flashlight/torch on or off.",
+    description: "Turns the phone flashlight/torch on or off.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -251,16 +280,16 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        hour: { type: Type.NUMBER, description: "Hour in 24-hour format (0-23)" },
-        minute: { type: Type.NUMBER, description: "Minute (0-59)" },
-        label: { type: Type.STRING, description: "Optional alarm label" }
+        hour: { type: Type.NUMBER, description: "Hour 0-23" },
+        minute: { type: Type.NUMBER, description: "Minute 0-59" },
+        label: { type: Type.STRING, description: "Optional label" }
       },
       required: ["hour", "minute"]
     }
   },
   {
     name: "toggleFloatingBubble",
-    description: "Shows or hides the floating Maya overlay button on screen.",
+    description: "Shows or hides the floating Maya HUD overlay.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -271,11 +300,11 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "copyToClipboard",
-    description: "Copies fixed code or solution text directly to the phone clipboard.",
+    description: "Copies text or fixed code to the phone clipboard.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        text: { type: Type.STRING, description: "Exact text or code to copy" }
+        text: { type: Type.STRING, description: "Text to copy" }
       },
       required: ["text"]
     }
@@ -303,7 +332,7 @@ const TOOL_DECLARATIONS = [
     parameters: {
       type: Type.OBJECT,
       properties: {
-        query: { type: Type.STRING, description: "YouTube search query" }
+        query: { type: Type.STRING, description: "Search query" }
       },
       required: ["query"]
     }
@@ -321,8 +350,7 @@ const TOOL_DECLARATIONS = [
   },
   {
     name: "saveMemory",
-    description:
-      "Saves an important personal fact, reminder, name, or preference about the user.",
+    description: "Saves an important personal fact or preference about the user.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -354,13 +382,12 @@ export class GeminiLiveService {
     const cfg = getEffectiveConfig();
     if (!cfg.geminiApiKey) {
       throw new Error(
-        "Gemini API Key বসানো নেই! উপরের ⚙️ Settings থেকে আপনার ফ্রি Gemini API Key সেভ করুন।"
+        "Gemini API Key বসানো নেই! SETTING বাটন থেকে আপনার ফ্রি Gemini API Key সেভ করুন।"
       );
     }
 
     this.isConnecting = true;
     try {
-      // কলের শুরুতেই লোকাল ফোল্ডারের ফাইল ও GitHub অবস্থা মায়াকে জানিয়ে দেওয়া
       const contextLines: string[] = [];
       try {
         const localInfo = await listLocalProjectFiles();
@@ -372,7 +399,7 @@ export class GeminiLiveService {
           contextLines.push(
             files.length > 0
               ? `Local Files: ${files.slice(0, 60).join(", ")}`
-              : `Local Files: (Folder is currently empty — you can create new files directly using writeLocalFile or fixLocalCodeWithAI!)`
+              : `Local Files: (Folder is currently empty — ready to create new files!)`
           );
         } else {
           contextLines.push("Local Folder: Not selected yet.");
@@ -382,9 +409,15 @@ export class GeminiLiveService {
       }
 
       if (cfg.githubRepo && cfg.githubToken) {
-        contextLines.push(`GitHub Repo Connected: ${cfg.githubRepo} (branch: ${cfg.githubBranch})`);
+        contextLines.push(
+          `GitHub Repo Connected: ${cfg.githubRepo} (branch: ${cfg.githubBranch})`
+        );
+      } else if (cfg.githubRepo) {
+        contextLines.push(
+          `Public GitHub Repo (Read-Only): ${cfg.githubRepo}`
+        );
       } else {
-        contextLines.push("GitHub Repo: Not configured in Settings.");
+        contextLines.push("GitHub Repo: Not configured.");
       }
 
       const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
@@ -405,7 +438,7 @@ export class GeminiLiveService {
           realtimeInputConfig: {
             automaticActivityDetection: {
               endOfSpeechSensitivity: "END_SENSITIVITY_HIGH" as never,
-              silenceDurationMs: 400
+              silenceDurationMs: 360
             }
           },
           speechConfig: {
@@ -416,13 +449,14 @@ export class GeminiLiveService {
             }
           },
           systemInstruction: {
-            parts: [{ text: getMayaSystemInstruction(mode, contextLines.join("\n")) }]
+            parts: [
+              { text: getMayaSystemInstruction(mode, contextLines.join("\n")) }
+            ]
           },
           tools
         },
         callbacks: {
           onopen: () => {
-            console.log("[GeminiLive] Connected!");
             this.isConnecting = false;
             this.callbacks.onConnected();
           },
@@ -439,7 +473,6 @@ export class GeminiLiveService {
             );
           },
           onclose: (ev) => {
-            console.log("[GeminiLive] Closed:", ev?.reason || "closed");
             this.session = null;
             this.isConnecting = false;
             this.audioEngine.clearPlaybackQueue();
@@ -465,9 +498,7 @@ export class GeminiLiveService {
           mimeType: "audio/pcm;rate=16000"
         }
       });
-    } catch (err) {
-      console.error("[GeminiLive] Failed sending PCM chunk:", err);
-    }
+    } catch {}
   }
 
   public sendVideoFrame(base64Jpeg: string): void {
@@ -479,8 +510,18 @@ export class GeminiLiveService {
           mimeType: "image/jpeg"
         }
       });
+    } catch {}
+  }
+
+  public sendTextMessage(text: string): void {
+    if (!this.session || !text.trim()) return;
+    try {
+      this.session.sendClientContent({
+        turns: [{ role: "user", parts: [{ text: text.trim() }] }],
+        turnComplete: true
+      });
     } catch (err) {
-      console.error("[GeminiLive] Failed sending video frame:", err);
+      console.error("[GeminiLive] Failed sending text message:", err);
     }
   }
 
@@ -533,16 +574,57 @@ export class GeminiLiveService {
       if (Array.isArray(functionCalls) && functionCalls.length > 0) {
         const responses = [];
         for (const call of functionCalls) {
-          this.callbacks.onActionLog(`⚡ মায়া কাজ করছে: ${call.name}`);
+          this.callbacks.onActionLog(`⚡ ${call.name}`);
           const args = (call.args as Record<string, unknown>) || {};
+
+          if (call.name === "showResearchResult") {
+            const title = String(args.title || "Research Result");
+            const content = String(args.content || "");
+            this.callbacks.onResearchResult?.({
+              title,
+              content,
+              time: new Date().toLocaleTimeString("bn-BD", {
+                hour: "2-digit",
+                minute: "2-digit"
+              })
+            });
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: { result: { success: true, message: "Displayed on screen." } }
+            });
+            continue;
+          }
+
           const result = isDeveloperTool(call.name)
             ? await executeDeveloperTool(call.name, args)
             : await executeDeviceTool(call.name, args);
 
+          if (call.name === "addTask" || call.name === "completeTask") {
+            this.callbacks.onTasksChanged?.();
+          }
+
+          if (
+            result.success &&
+            (call.name === "scanProjectBugs" ||
+              call.name === "fixLocalCodeWithAI" ||
+              call.name === "githubEditCodeWithAI") &&
+            result.message
+          ) {
+            this.callbacks.onResearchResult?.({
+              title: `💻 ${call.name}`,
+              content: result.message,
+              time: new Date().toLocaleTimeString("bn-BD", {
+                hour: "2-digit",
+                minute: "2-digit"
+              })
+            });
+          }
+
           this.callbacks.onActionLog(
             result.success
               ? `✅ ${result.message || call.name}`
-              : `⚠️ ${result.error || "অ্যাকশন ব্যর্থ"}`
+              : `⚠️ ${result.error || "ব্যর্থ"}`
           );
 
           responses.push({
