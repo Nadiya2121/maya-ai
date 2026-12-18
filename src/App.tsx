@@ -1,43 +1,92 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Camera,
+  Monitor,
+  Brain,
+  MessageSquare,
+  Sparkles,
+  Settings,
+  Square,
+  Play,
   Mic,
   MicOff,
-  Settings,
-  Battery,
-  Smartphone,
-  Globe,
-  Monitor,
-  Camera,
-  FolderOpen
+  FolderOpen,
+  Terminal,
+  CheckCircle2,
+  Plus,
+  Trash2,
+  X,
+  Send,
+  FileText
 } from "lucide-react";
 import type { PluginListenerHandle } from "@capacitor/core";
-import type { AssistantState, PersonalityMode } from "./config/apiConfig";
+import {
+  getSavedAvatarStyle,
+  saveAvatarStyle,
+  type AssistantState,
+  type AvatarStyle,
+  type PersonalityMode
+} from "./config/apiConfig";
 import { AudioEngine } from "./audio/audioEngine";
-import { GeminiLiveService } from "./services/geminiLive";
+import {
+  GeminiLiveService,
+  type ResearchResultItem
+} from "./services/geminiLive";
 import {
   getLocalProjectFolderInfo,
   isNativeAndroid,
   pickLocalProjectFolder,
   startNativeScreenScan,
   stopNativeScreenScan,
-  subscribeScreenFrames
+  subscribeHudActions,
+  subscribeScreenFrames,
+  syncFloatingHudState
 } from "./services/deviceBridge";
+import {
+  addTask,
+  deleteTaskById,
+  getTasks,
+  toggleTaskById,
+  type TaskItem
+} from "./services/taskService";
+import {
+  addMemory,
+  clearMemories,
+  getMemories,
+  type MemoryItem
+} from "./services/memoryService";
 import { RealisticAvatar } from "./components/RealisticAvatar";
 import { SettingsModal } from "./components/SettingsModal";
 
-const MODE_LABELS: Record<PersonalityMode, string> = {
-  professional: "💼 প্রফেশনাল",
-  girlfriend: "💖 প্রেমিকা",
-  friendly: "😊 বন্ধু"
+const MODE_INFO: Record<
+  PersonalityMode,
+  { label: string; desc: string; badge: string }
+> = {
+  professional: {
+    label: "💼 প্রফেশনাল (JARVIS)",
+    desc: "বুদ্ধিমান, দ্রুত, ভদ্র ও কোডিং পার্টনার",
+    badge: "PRO"
+  },
+  girlfriend: {
+    label: "💖 প্রেমিকা (Romantic)",
+    desc: "মিষ্টি, আদুরে, কেয়ারিং ও হাসিখুশি",
+    badge: "LOVE"
+  },
+  friendly: {
+    label: "😊 সাধারণ বন্ধু",
+    desc: "মজার, সহজ ও কাছের বন্ধুর মতো আড্ডা",
+    badge: "FRIEND"
+  }
 };
 
-const STATE_TEXT: Record<AssistantState, string> = {
-  IDLE: "প্রস্তুত",
-  CONNECTING: "সংযুক্ত হচ্ছে...",
-  LISTENING: "মায়া শুনছে...",
-  SPEAKING: "মায়া কথা বলছে...",
-  ERROR: "সমস্যা হয়েছে"
-};
+type DrawerType =
+  | "memory"
+  | "chat"
+  | "soul"
+  | "log"
+  | "tasks"
+  | "research"
+  | null;
 
 function captureVideoFrameBase64(
   video: HTMLVideoElement,
@@ -62,22 +111,34 @@ function captureVideoFrameBase64(
 
 export default function App() {
   const [mode, setMode] = useState<PersonalityMode>("professional");
+  const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(
+    getSavedAvatarStyle()
+  );
   const [assistantState, setAssistantState] = useState<AssistantState>("IDLE");
+  const [isMuted, setIsMuted] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string>(
-    "মাইক বাটনে চাপ দিয়ে মায়ার সাথে বাংলায় লাইভ কথা শুরু করো"
+    "START AI চাপলে মায়ার সাথে লাইভ কথা শুরু হবে"
   );
   const [userSubtitle, setUserSubtitle] = useState<string>("");
   const [mayaSubtitle, setMayaSubtitle] = useState<string>("");
-  const [batteryPct, setBatteryPct] = useState<string>("--");
   const [activeFolder, setActiveFolder] = useState<string>("");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mediaVersion, setMediaVersion] = useState(0);
-  const [waveLevels, setWaveLevels] = useState<number[]>(Array(16).fill(4));
 
   const [cameraActive, setCameraActive] = useState(false);
   const [screenScanActive, setScreenScanActive] = useState(false);
 
+  const [activeDrawer, setActiveDrawer] = useState<DrawerType>(null);
+  const [tasks, setTasks] = useState<TaskItem[]>(() => getTasks());
+  const [newTaskText, setNewTaskText] = useState("");
+  const [memories, setMemories] = useState<MemoryItem[]>(() => getMemories());
+  const [newMemoryText, setNewMemoryText] = useState("");
+  const [chatInput, setChatInput] = useState("");
+  const [logs, setLogs] = useState<string[]>([]);
+  const [researchItems, setResearchItems] = useState<ResearchResultItem[]>([]);
+
   const isSessionActiveRef = useRef(false);
+  const isMutedRef = useRef(false);
   const turnFinishedRef = useRef(false);
   const mayaTurnDoneRef = useRef(false);
 
@@ -86,11 +147,26 @@ export default function App() {
   const visionTimerRef = useRef<number | null>(null);
   const screenListenerRef = useRef<PluginListenerHandle | null>(null);
 
+  const pushLog = (line: string) => {
+    const t = new Date().toLocaleTimeString("en-US", {
+      hour12: false,
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit"
+    });
+    setLogs((prev) => [`[${t}] ${line}`, ...prev].slice(0, 40));
+  };
+
   const audioEngine = useMemo(
     () =>
       new AudioEngine((isPlaying) => {
         if (!isSessionActiveRef.current) return;
-        setAssistantState(isPlaying ? "SPEAKING" : "LISTENING");
+        const nextSt: AssistantState = isPlaying ? "SPEAKING" : "LISTENING";
+        setAssistantState(nextSt);
+        void syncFloatingHudState(
+          isMutedRef.current ? "MUTED" : nextSt,
+          isMutedRef.current
+        );
       }),
     []
   );
@@ -122,31 +198,41 @@ export default function App() {
       onConnected: async () => {
         try {
           await audioEngine.startMicStream((base64Pcm) => {
-            liveServiceRef.current?.sendPcmChunk(base64Pcm);
+            if (!isMutedRef.current) {
+              liveServiceRef.current?.sendPcmChunk(base64Pcm);
+            }
           });
           isSessionActiveRef.current = true;
+          isMutedRef.current = false;
+          setIsMuted(false);
           turnFinishedRef.current = false;
           mayaTurnDoneRef.current = false;
           setAssistantState("LISTENING");
-          setStatusMessage(
-            "🎙️ লাইভ সংযুক্ত! এখন কথা বলো বা প্রজেক্টের কাজ দাও"
-          );
+          setStatusMessage("লাইভ সংযুক্ত! এখন কথা বলো...");
+          pushLog("Gemini Live Connected");
+          void syncFloatingHudState("LISTENING", false);
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           liveServiceRef.current?.disconnect();
           isSessionActiveRef.current = false;
           setAssistantState("ERROR");
           setStatusMessage("⚠️ " + msg);
+          pushLog("Mic error: " + msg);
+          void syncFloatingHudState("ERROR", false);
         }
       },
       onDisconnected: (reason) => {
         audioEngine.stopMicStream();
         stopAllVision();
         isSessionActiveRef.current = false;
+        isMutedRef.current = false;
+        setIsMuted(false);
         setAssistantState("IDLE");
         setStatusMessage(
-          reason ? `সংযোগ বিচ্ছিন্ন (${reason})` : "লাইভ কল বন্ধ করা হয়েছে"
+          reason ? `সংযোগ বিচ্ছিন্ন (${reason})` : "কল বন্ধ করা হয়েছে"
         );
+        pushLog("Session closed" + (reason ? `: ${reason}` : ""));
+        void syncFloatingHudState("IDLE", false);
       },
       onError: (msg) => {
         audioEngine.stopMicStream();
@@ -154,15 +240,21 @@ export default function App() {
         isSessionActiveRef.current = false;
         setAssistantState("ERROR");
         setStatusMessage("⚠️ " + msg);
+        pushLog("Error: " + msg);
+        void syncFloatingHudState("ERROR", false);
       },
       onActionLog: (msg) => {
         setStatusMessage(msg);
+        pushLog(msg);
       },
       onInterrupted: () => {
         if (isSessionActiveRef.current) {
           mayaTurnDoneRef.current = true;
           setAssistantState("LISTENING");
-          setStatusMessage("🎙️ শুনছি... বলো");
+          void syncFloatingHudState(
+            isMutedRef.current ? "MUTED" : "LISTENING",
+            isMutedRef.current
+          );
         }
       },
       onUserTranscript: (chunk) => {
@@ -184,6 +276,12 @@ export default function App() {
       onTurnComplete: () => {
         turnFinishedRef.current = true;
         mayaTurnDoneRef.current = true;
+      },
+      onTasksChanged: () => {
+        setTasks(getTasks());
+      },
+      onResearchResult: (item) => {
+        setResearchItems((prev) => [item, ...prev].slice(0, 12));
       }
     });
   }
@@ -195,44 +293,19 @@ export default function App() {
       }
     });
 
-    const nav = navigator as Navigator & {
-      getBattery?: () => Promise<{
-        level: number;
-        addEventListener: (ev: string, cb: () => void) => void;
-      }>;
-    };
-    if (nav.getBattery) {
-      nav
-        .getBattery()
-        .then((bat) => {
-          const update = () => setBatteryPct(`${Math.round(bat.level * 100)}%`);
-          update();
-          bat.addEventListener("levelchange", update);
-        })
-        .catch(() => {});
-    }
-
-    let rafId = 0;
-    let tick = 0;
-    const loop = () => {
-      rafId = requestAnimationFrame(loop);
-      tick += 0.22;
-      const outLvl = audioEngine.getOutputLevel();
-      const micLvl = audioEngine.getMicLevel();
-      const energy = Math.max(outLvl, micLvl);
-
-      setWaveLevels(
-        Array.from({ length: 16 }, (_, i) =>
-          energy > 0.03
-            ? 5 + Math.abs(Math.sin(tick + i * 0.55)) * (energy * 26)
-            : 4
-        )
-      );
-    };
-    loop();
+    let hudHandle: PluginListenerHandle | null = null;
+    void subscribeHudActions((action) => {
+      if (action === "terminate") {
+        stopLiveCall();
+      } else if (action === "mute_toggle") {
+        toggleMute();
+      }
+    }).then((h) => {
+      hudHandle = h;
+    });
 
     return () => {
-      cancelAnimationFrame(rafId);
+      if (hudHandle) void hudHandle.remove();
       audioEngine.stopMicStream();
       stopAllVision();
       liveServiceRef.current?.disconnect();
@@ -250,7 +323,9 @@ export default function App() {
       setAssistantState("CONNECTING");
       setUserSubtitle("");
       setMayaSubtitle("");
-      setStatusMessage("🔄 অডিও ও Gemini Live চালু হচ্ছে...");
+      setStatusMessage("🔄 মায়া সংযুক্ত হচ্ছে...");
+      pushLog("Connecting Gemini Live...");
+      void syncFloatingHudState("CONNECTING", false);
       await audioEngine.initAndResumeOutput();
       await liveServiceRef.current?.connect(targetMode);
     } catch (err) {
@@ -259,37 +334,51 @@ export default function App() {
       isSessionActiveRef.current = false;
       setAssistantState("ERROR");
       setStatusMessage("⚠️ " + msg);
+      pushLog("Connect failed: " + msg);
+      void syncFloatingHudState("ERROR", false);
     }
   };
 
   const stopLiveCall = () => {
     isSessionActiveRef.current = false;
+    isMutedRef.current = false;
+    setIsMuted(false);
     audioEngine.stopMicStream();
     stopAllVision();
     liveServiceRef.current?.disconnect();
     setAssistantState("IDLE");
-    setStatusMessage("কল বন্ধ করা হয়েছে — আবার শুরু করতে মাইকে ট্যাপ করো");
+    setStatusMessage("কল বন্ধ হয়েছে — START AI চাপুন");
+    void syncFloatingHudState("IDLE", false);
   };
 
-  const handleToggleMic = () => {
-    if (
-      assistantState === "LISTENING" ||
-      assistantState === "SPEAKING" ||
-      assistantState === "CONNECTING"
-    ) {
-      stopLiveCall();
-    } else {
-      void startLiveCall(mode);
-    }
+  const toggleMute = () => {
+    if (!isSessionActiveRef.current) return;
+    const next = !isMutedRef.current;
+    isMutedRef.current = next;
+    setIsMuted(next);
+    setStatusMessage(next ? "🔇 মাইক মিউট করা হয়েছে" : "🎙️ মাইক আনমিউট হয়েছে");
+    void syncFloatingHudState(
+      next ? "MUTED" : assistantState,
+      next
+    );
+  };
+
+  const isLive =
+    assistantState === "LISTENING" ||
+    assistantState === "SPEAKING" ||
+    assistantState === "CONNECTING";
+
+  const handleToggleMainAI = () => {
+    if (isLive) stopLiveCall();
+    else void startLiveCall(mode);
   };
 
   const handleQuickPickFolder = async () => {
     const res = await pickLocalProjectFolder();
     if (res.success && res.folderName) {
       setActiveFolder(res.folderName);
-      setStatusMessage(
-        `📁 ফোল্ডার যুক্ত: ${res.folderName} — নতুন কল শুরু করলে মায়া ফাইল পড়তে পারবে!`
-      );
+      setStatusMessage(`📁 ফোল্ডার যুক্ত: ${res.folderName}`);
+      pushLog(`Folder selected: ${res.folderName}`);
     } else if (res.error) {
       setStatusMessage("⚠️ " + res.error);
     }
@@ -298,15 +387,13 @@ export default function App() {
   const handleToggleCamera = async () => {
     if (cameraActive) {
       stopAllVision();
-      setStatusMessage("📷 ক্যামেরা ভিশন বন্ধ করা হয়েছে");
+      setStatusMessage("📷 ক্যামেরা বন্ধ হয়েছে");
       return;
     }
-
     if (!isSessionActiveRef.current) {
-      setStatusMessage("⚠️ আগে মাইক (🎙️) চালু করো, তারপর ক্যামেরা অন করো।");
+      setStatusMessage("⚠️ আগে START AI চাপুন, তারপর ক্যামেরা অন করুন।");
       return;
     }
-
     stopAllVision();
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -315,40 +402,36 @@ export default function App() {
       });
       visionStreamRef.current = stream;
       setCameraActive(true);
-      setStatusMessage("📷 ক্যামেরা চালু! মায়াকে যেকোনো কিছু দেখিয়ে জিজ্ঞেস করো");
-
+      setStatusMessage("📷 লাইভ ক্যামেরা চালু!");
       setTimeout(() => {
         if (previewVideoRef.current) {
           previewVideoRef.current.srcObject = stream;
           previewVideoRef.current.play().catch(() => {});
         }
       }, 60);
-
       visionTimerRef.current = window.setInterval(() => {
         if (!previewVideoRef.current || !isSessionActiveRef.current) return;
         const b64 = captureVideoFrameBase64(previewVideoRef.current);
         if (b64) liveServiceRef.current?.sendVideoFrame(b64);
       }, 1800);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatusMessage("⚠️ ক্যামেরা চালু করা যায়নি: " + msg);
+      setStatusMessage(
+        "⚠️ ক্যামেরা এরর: " + (err instanceof Error ? err.message : String(err))
+      );
     }
   };
 
   const handleToggleScreenScan = async () => {
     if (screenScanActive) {
       stopAllVision();
-      setStatusMessage("👁️ স্ক্রিন স্ক্যান বন্ধ করা হয়েছে");
+      setStatusMessage("🖥️ স্ক্রিন শেয়ার বন্ধ হয়েছে");
       return;
     }
-
     if (!isSessionActiveRef.current) {
-      setStatusMessage("⚠️ আগে মাইক (🎙️) চালু করো, তারপর স্ক্রিন স্ক্যান অন করো।");
+      setStatusMessage("⚠️ আগে START AI চাপুন, তারপর স্ক্রিন শেয়ার অন করুন।");
       return;
     }
-
     stopAllVision();
-
     if (isNativeAndroid()) {
       const listener = await subscribeScreenFrames((base64Jpeg) => {
         if (isSessionActiveRef.current) {
@@ -356,19 +439,16 @@ export default function App() {
         }
       });
       screenListenerRef.current = listener;
-
       const res = await startNativeScreenScan();
       if (res.success) {
         setScreenScanActive(true);
-        setStatusMessage(
-          "👁️ স্ক্রিন স্ক্যান চালু! এখন যেকোনো অ্যাপে গিয়ে মায়াকে সমস্যা দেখাও"
-        );
+        setStatusMessage("🖥️ স্ক্রিন শেয়ার চালু! অন্য অ্যাপে গিয়েও দেখাতে পারো");
       } else {
         if (screenListenerRef.current) {
           void screenListenerRef.current.remove();
           screenListenerRef.current = null;
         }
-        setStatusMessage("⚠️ " + (res.error || "স্ক্রিন স্ক্যান অনুমতি মেলেনি"));
+        setStatusMessage("⚠️ " + (res.error || "স্ক্রিন শেয়ার বাতিল হয়েছে"));
       }
       return;
     }
@@ -379,143 +459,164 @@ export default function App() {
       });
       visionStreamRef.current = stream;
       setScreenScanActive(true);
-      setStatusMessage("👁️ ব্রাউজার স্ক্রিন স্ক্যান চালু হয়েছে!");
-
+      setStatusMessage("🖥️ ব্রাউজার স্ক্রিন শেয়ার চালু!");
       setTimeout(() => {
         if (previewVideoRef.current) {
           previewVideoRef.current.srcObject = stream;
           previewVideoRef.current.play().catch(() => {});
         }
       }, 60);
-
       visionTimerRef.current = window.setInterval(() => {
         if (!previewVideoRef.current || !isSessionActiveRef.current) return;
         const b64 = captureVideoFrameBase64(previewVideoRef.current, 720);
         if (b64) liveServiceRef.current?.sendVideoFrame(b64);
       }, 2000);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      setStatusMessage("⚠️ স্ক্রিন স্ক্যান চালু করা যায়নি: " + msg);
+      setStatusMessage(
+        "⚠️ স্ক্রিন শেয়ার এরর: " +
+          (err instanceof Error ? err.message : String(err))
+      );
     }
   };
 
   const handleModeSwitch = (newMode: PersonalityMode) => {
     setMode(newMode);
+    setActiveDrawer(null);
     if (isSessionActiveRef.current) {
       stopLiveCall();
-      setTimeout(() => {
-        void startLiveCall(newMode);
-      }, 300);
+      setTimeout(() => void startLiveCall(newMode), 250);
     }
   };
 
-  const bgGradient =
-    mode === "girlfriend"
-      ? "bg-[radial-gradient(circle_at_50%_22%,#2d0c28_0%,#040814_72%)]"
-      : mode === "friendly"
-      ? "bg-[radial-gradient(circle_at_50%_22%,#092a28_0%,#040814_72%)]"
-      : "bg-[radial-gradient(circle_at_50%_22%,#0c1e42_0%,#040814_72%)]";
+  const handleSendChatText = () => {
+    const txt = chatInput.trim();
+    if (!txt) return;
+    if (!isSessionActiveRef.current) {
+      setStatusMessage("⚠️ মেসেজ পাঠাতে আগে START AI চালু করো।");
+      return;
+    }
+    setUserSubtitle(txt);
+    liveServiceRef.current?.sendTextMessage(txt);
+    setChatInput("");
+    setActiveDrawer(null);
+  };
 
-  const accentText =
-    mode === "girlfriend"
-      ? "text-pink-400"
-      : mode === "friendly"
-      ? "text-emerald-400"
-      : "text-cyan-400";
-
-  const micBtnColor =
-    assistantState === "LISTENING" || assistantState === "SPEAKING"
-      ? "from-rose-500 to-orange-500 shadow-[0_0_28px_rgba(244,63,94,0.7)] animate-pulse"
-      : mode === "girlfriend"
-      ? "from-pink-500 to-purple-600 shadow-[0_0_24px_rgba(255,77,148,0.55)]"
-      : mode === "friendly"
-      ? "from-emerald-400 to-sky-500 shadow-[0_0_24px_rgba(0,229,163,0.55)]"
-      : "from-cyan-400 to-blue-600 shadow-[0_0_24px_rgba(0,240,255,0.55)]";
+  const openTasksCount = tasks.filter((t) => !t.done).length;
+  const latestResearch = researchItems[0];
 
   return (
-    <div
-      className={`relative h-[100dvh] w-full flex flex-col justify-between overflow-hidden transition-colors duration-700 ${bgGradient}`}
-    >
+    <div className="relative h-[100dvh] w-full flex flex-col justify-between overflow-hidden bg-[#030a0c] text-slate-100">
       <div className="cyber-grid fixed inset-0 pointer-events-none" />
 
-      <header className="relative z-10 flex items-center justify-between px-4 pt-3 pb-1">
-        <div className="flex items-center gap-2">
+      {/* ১. উপরের HUD বার */}
+      <header className="relative z-10 flex items-center justify-between px-3 pt-2.5 pb-1.5 border-b border-emerald-500/20 bg-[#041014]/90 backdrop-blur-md">
+        <div className="flex items-center gap-2 min-w-0">
           <span
-            className={`w-2.5 h-2.5 rounded-full animate-pulse ${
-              mode === "girlfriend"
-                ? "bg-pink-400 shadow-[0_0_10px_#ff4d94]"
-                : mode === "friendly"
-                ? "bg-emerald-400 shadow-[0_0_10px_#00e5a3]"
-                : "bg-cyan-400 shadow-[0_0_10px_#00f0ff]"
+            className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+              isLive
+                ? "bg-emerald-400 shadow-[0_0_10px_#10b981] animate-pulse"
+                : "bg-slate-500"
             }`}
           />
-          <h1
-            className={`font-orbitron font-bold tracking-widest text-sm sm:text-base ${accentText}`}
-          >
+          <h1 className="font-orbitron font-bold tracking-widest text-xs sm:text-sm text-emerald-300">
             MAYA AI
           </h1>
+          <button
+            onClick={() => void handleQuickPickFolder()}
+            className="flex items-center gap-1 rounded-full bg-emerald-500/15 border border-emerald-400/35 px-2 py-0.5 text-[10px] text-emerald-200 truncate max-w-[105px]"
+            title="প্রজেক্ট ফোল্ডার বাছাই"
+          >
+            <FolderOpen className="w-3 h-3 shrink-0" />
+            <span className="truncate">{activeFolder || "Folder"}</span>
+          </button>
         </div>
 
-        <div className="flex items-center gap-2 rounded-full bg-slate-900/70 border border-white/10 px-3 py-1 text-[11px] text-slate-200 backdrop-blur-md">
-          <span>{STATE_TEXT[assistantState]}</span>
-          <span className="text-slate-500">•</span>
-          <span className="flex items-center gap-1">
-            <Battery className="w-3 h-3 text-emerald-400" />
-            {batteryPct}
+        <div className="flex items-center gap-1.5">
+          <span
+            className={`flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-bold border ${
+              isLive
+                ? "bg-emerald-500/15 border-emerald-400/50 text-emerald-300"
+                : "bg-slate-900 border-slate-700 text-slate-400"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                isLive ? "bg-emerald-400 animate-ping" : "bg-slate-500"
+              }`}
+            />
+            {isLive ? "LIVE" : "IDLE"}
           </span>
-          <span className="text-slate-500">•</span>
-          {isNativeAndroid() ? (
-            <Smartphone className="w-3 h-3 text-cyan-400" title="Android APK" />
-          ) : (
-            <Globe className="w-3 h-3 text-slate-400" title="Browser Mode" />
-          )}
-        </div>
 
-        <button
-          onClick={() => setSettingsOpen(true)}
-          className="w-9 h-9 rounded-xl bg-slate-900/75 border border-white/15 grid place-items-center text-slate-200 active:scale-90 transition"
-          title="Settings"
-        >
-          <Settings className="w-4 h-4" />
-        </button>
+          <button
+            onClick={() => setActiveDrawer("log")}
+            className="flex items-center gap-1 rounded-full bg-[#071b20] border border-emerald-500/35 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-300"
+          >
+            <Terminal className="w-3 h-3" />
+            LOG
+          </button>
+        </div>
       </header>
 
-      <div className="relative z-10 flex flex-wrap items-center justify-center gap-1.5 px-3 pt-1">
-        {(Object.keys(MODE_LABELS) as PersonalityMode[]).map((m) => {
-          const active = mode === m;
-          return (
-            <button
-              key={m}
-              onClick={() => handleModeSwitch(m)}
-              className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
-                active
-                  ? "bg-white/10 border-white/45 text-white shadow-lg"
-                  : "bg-slate-900/50 border-white/10 text-slate-400"
-              }`}
-            >
-              {MODE_LABELS[m]}
-            </button>
-          );
-        })}
+      {/* ২. LIVE CAMERA ও SHARE SCREEN বাটন রো */}
+      <div className="relative z-10 grid grid-cols-2 gap-2 px-3 pt-2">
+        <button
+          onClick={() => void handleToggleCamera()}
+          className={`flex items-center justify-center gap-2 py-2 rounded-lg border text-[11px] font-orbitron tracking-wider transition active:scale-95 ${
+            cameraActive
+              ? "bg-cyan-500/20 border-cyan-400 text-cyan-200 shadow-[0_0_15px_rgba(0,240,255,0.3)]"
+              : "cyber-panel border-emerald-500/35 text-emerald-200"
+          }`}
+        >
+          <Camera className="w-3.5 h-3.5 text-cyan-400" />
+          <span>{cameraActive ? "CAMERA ON" : "LIVE CAMERA"}</span>
+        </button>
 
         <button
-          onClick={() => void handleQuickPickFolder()}
-          className={`flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
-            activeFolder
-              ? "bg-emerald-500/20 border-emerald-400/55 text-emerald-200"
-              : "bg-slate-900/60 border-white/15 text-slate-300"
+          onClick={() => void handleToggleScreenScan()}
+          className={`flex items-center justify-center gap-2 py-2 rounded-lg border text-[11px] font-orbitron tracking-wider transition active:scale-95 ${
+            screenScanActive
+              ? "bg-emerald-500/20 border-emerald-400 text-emerald-200 shadow-[0_0_15px_rgba(16,185,129,0.3)]"
+              : "cyber-panel border-emerald-500/35 text-emerald-200"
           }`}
-          title="প্রজেক্ট ফোল্ডার পারমিশন দিন"
         >
-          <FolderOpen className="w-3 h-3" />
-          <span className="max-w-[95px] truncate">
-            {activeFolder || "ফোল্ডার দিন"}
-          </span>
+          <Monitor className="w-3.5 h-3.5 text-emerald-400" />
+          <span>{screenScanActive ? "SHARING" : "SHARE SCREEN"}</span>
         </button>
       </div>
 
+      {/* ৩. ডুয়াল TRANSCRIPT প্যানেল (MAYA | YOU) */}
+      <section className="relative z-10 px-3 pt-2">
+        <div className="cyber-panel rounded-xl border border-emerald-500/35 px-3 py-2">
+          <div className="flex items-center justify-between text-[9px] font-orbitron tracking-widest text-emerald-400/80 mb-1">
+            <span>TRANSCRIPT</span>
+            <span className="truncate max-w-[65%] text-right text-amber-300/90 font-sans">
+              {statusMessage}
+            </span>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5 border-t border-emerald-500/15 pt-1.5 min-h-[46px] max-h-[62px] overflow-y-auto">
+            <div className="border-r border-emerald-500/20 pr-2">
+              <div className="text-[9px] font-orbitron text-emerald-400 mb-0.5">
+                MAYA
+              </div>
+              <p className="text-[11px] text-slate-100 leading-snug">
+                {mayaSubtitle || "প্রস্তুত, বলো কী সাহায্য করতে পারি?"}
+              </p>
+            </div>
+            <div className="pl-1">
+              <div className="text-[9px] font-orbitron text-cyan-400 mb-0.5 text-right">
+                YOU
+              </div>
+              <p className="text-[11px] text-cyan-200 leading-snug text-right">
+                {userSubtitle || "..."}
+              </p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ক্যামেরা বা ওয়েব-স্ক্রিন মিনি প্রিভিউ */}
       {(cameraActive || (screenScanActive && !isNativeAndroid())) && (
-        <div className="fixed right-3 top-24 z-30 w-24 h-32 rounded-2xl overflow-hidden border-2 border-cyan-400/70 bg-black shadow-2xl">
+        <div className="fixed right-3 top-36 z-30 w-20 h-28 rounded-xl overflow-hidden border border-cyan-400 bg-black shadow-2xl">
           <video
             ref={previewVideoRef}
             muted
@@ -523,94 +624,368 @@ export default function App() {
             autoPlay
             className="w-full h-full object-cover"
           />
-          <span className="absolute bottom-1 left-1.5 text-[9px] bg-black/70 px-1.5 py-0.5 rounded text-cyan-300">
-            LIVE VIEW
-          </span>
         </div>
       )}
 
-      <main className="relative z-10 flex-1 flex flex-col items-center justify-center px-4 min-h-0">
-        <RealisticAvatar
-          assistantState={assistantState}
-          mode={mode}
-          audioEngine={audioEngine}
-          mediaVersion={mediaVersion}
-        />
+      {/* ৪. মাঝখানের কোর সেকশন: বামে ৪টি বাটন + ডানে হলোগ্রাম ও START/STOP AI */}
+      <main className="relative z-10 flex-1 flex items-center justify-between px-3 gap-2 min-h-0">
+        {/* বাম পাশের ৪টি কন্ট্রোল ট্যাব */}
+        <div className="flex flex-col gap-2 w-[92px] shrink-0">
+          <button
+            onClick={() => {
+              setMemories(getMemories());
+              setActiveDrawer("memory");
+            }}
+            className="cyber-panel flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-amber-500/50 text-[10px] font-orbitron text-amber-300 active:scale-95 transition"
+          >
+            <Brain className="w-3.5 h-3.5 shrink-0" />
+            <span>MEMORY</span>
+          </button>
 
-        <div className="flex items-center justify-center gap-1 h-5 mt-1">
-          {waveLevels.map((h, i) => (
-            <div
-              key={i}
-              style={{ height: `${h}px` }}
-              className={`w-1 rounded-full transition-all duration-75 ${
-                mode === "girlfriend"
-                  ? "bg-pink-400"
-                  : mode === "friendly"
-                  ? "bg-emerald-400"
-                  : "bg-cyan-400"
-              }`}
-            />
-          ))}
+          <button
+            onClick={() => setActiveDrawer("chat")}
+            className="cyber-panel flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-cyan-500/50 text-[10px] font-orbitron text-cyan-300 active:scale-95 transition"
+          >
+            <MessageSquare className="w-3.5 h-3.5 shrink-0" />
+            <span>CHAT</span>
+          </button>
+
+          <button
+            onClick={() => setActiveDrawer("soul")}
+            className="cyber-panel flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-pink-500/50 text-[10px] font-orbitron text-pink-300 active:scale-95 transition"
+          >
+            <Sparkles className="w-3.5 h-3.5 shrink-0" />
+            <span>SOUL</span>
+          </button>
+
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="cyber-panel flex items-center gap-1.5 px-2.5 py-2 rounded-lg border border-emerald-500/50 text-[10px] font-orbitron text-emerald-300 active:scale-95 transition"
+          >
+            <Settings className="w-3.5 h-3.5 shrink-0" />
+            <span>SETTING</span>
+          </button>
         </div>
 
-        <div className="w-full max-w-md mt-1.5 rounded-2xl bg-slate-950/75 border border-white/10 backdrop-blur-md px-3.5 py-2 max-h-28 overflow-y-auto space-y-1">
-          <p className="text-[11px] text-emerald-300/90 leading-snug">
-            {statusMessage}
-          </p>
-          {userSubtitle && (
-            <p className="text-[11px] text-cyan-300 leading-snug">
-              তুমি: {userSubtitle}
-            </p>
-          )}
-          {mayaSubtitle && (
-            <p className="text-xs sm:text-sm text-white leading-snug font-medium">
-              মায়া: {mayaSubtitle}
-            </p>
-          )}
+        {/* ডান/মাঝখানের হলোগ্রাম + START / STOP বাটন */}
+        <div className="flex-1 flex flex-col items-center justify-center min-w-0">
+          <RealisticAvatar
+            assistantState={assistantState}
+            mode={mode}
+            avatarStyle={avatarStyle}
+            onChangeAvatarStyle={(s) => {
+              setAvatarStyle(s);
+              saveAvatarStyle(s);
+            }}
+            audioEngine={audioEngine}
+            mediaVersion={mediaVersion}
+          />
+
+          <div className="flex items-center gap-2 mt-1">
+            <button
+              onClick={handleToggleMainAI}
+              className={`flex items-center gap-1.5 px-4 py-1.5 rounded-lg border font-orbitron text-[11px] font-bold tracking-wider transition active:scale-95 ${
+                isLive
+                  ? "bg-rose-950/75 border-rose-500/75 text-rose-300 shadow-[0_0_16px_rgba(244,63,94,0.35)]"
+                  : "bg-emerald-950/80 border-emerald-400/75 text-emerald-300 shadow-[0_0_16px_rgba(16,185,129,0.35)]"
+              }`}
+            >
+              {isLive ? (
+                <>
+                  <Square className="w-3 h-3 fill-rose-400" />
+                  <span>STOP AI</span>
+                </>
+              ) : (
+                <>
+                  <Play className="w-3 h-3 fill-emerald-400" />
+                  <span>START AI</span>
+                </>
+              )}
+            </button>
+
+            {isLive && (
+              <button
+                onClick={toggleMute}
+                className={`p-1.5 rounded-lg border transition active:scale-95 ${
+                  isMuted
+                    ? "bg-amber-500/20 border-amber-400 text-amber-300"
+                    : "bg-[#06181e] border-cyan-500/45 text-cyan-300"
+                }`}
+                title={isMuted ? "Unmute" : "Mute"}
+              >
+                {isMuted ? (
+                  <MicOff className="w-4 h-4" />
+                ) : (
+                  <Mic className="w-4 h-4" />
+                )}
+              </button>
+            )}
+          </div>
         </div>
       </main>
 
-      <footer className="relative z-10 pb-5 pt-1 flex items-center justify-center gap-5">
+      {/* ৫. নিচের TODAY TASKS + DEEP RESEARCH CARDS */}
+      <footer className="relative z-10 grid grid-cols-2 gap-2 px-3 pb-3 pt-1">
         <button
-          onClick={() => void handleToggleScreenScan()}
-          className={`flex flex-col items-center justify-center w-12 h-12 rounded-2xl border transition active:scale-90 ${
-            screenScanActive
-              ? "bg-cyan-500/25 border-cyan-400 text-cyan-300 shadow-[0_0_16px_rgba(0,240,255,0.45)]"
-              : "bg-slate-900/75 border-white/15 text-slate-300"
-          }`}
-          title="স্ক্রিন স্ক্যান"
+          onClick={() => {
+            setTasks(getTasks());
+            setActiveDrawer("tasks");
+          }}
+          className="cyber-panel text-left rounded-xl border border-amber-500/35 px-3 py-2 active:scale-[0.98] transition"
         >
-          <Monitor className="w-5 h-5" />
-          <span className="text-[9px] mt-0.5">স্ক্রিন</span>
+          <div className="flex items-center justify-between text-[9px] font-orbitron text-amber-300 mb-0.5">
+            <span>TODAY TASKS</span>
+            <span className="bg-amber-500/20 px-1.5 rounded text-amber-200">
+              {openTasksCount}
+            </span>
+          </div>
+          <p className="text-[11px] text-slate-300 truncate">
+            {tasks.find((t) => !t.done)?.title || "সব কাজ শেষ / নতুন যোগ করো"}
+          </p>
         </button>
 
         <button
-          onClick={handleToggleMic}
-          className={`w-16 h-16 rounded-full bg-gradient-to-br ${micBtnColor} text-slate-950 grid place-items-center active:scale-90 transition-transform`}
-          aria-label="Toggle Live Voice"
+          onClick={() => setActiveDrawer("research")}
+          className="cyber-panel text-left rounded-xl border border-cyan-500/35 px-3 py-2 active:scale-[0.98] transition"
         >
-          {assistantState === "LISTENING" ||
-          assistantState === "SPEAKING" ||
-          assistantState === "CONNECTING" ? (
-            <MicOff className="w-7 h-7 text-white" />
-          ) : (
-            <Mic className="w-7 h-7" />
-          )}
-        </button>
-
-        <button
-          onClick={() => void handleToggleCamera()}
-          className={`flex flex-col items-center justify-center w-12 h-12 rounded-2xl border transition active:scale-90 ${
-            cameraActive
-              ? "bg-pink-500/25 border-pink-400 text-pink-300 shadow-[0_0_16px_rgba(255,77,148,0.45)]"
-              : "bg-slate-900/75 border-white/15 text-slate-300"
-          }`}
-          title="ক্যামেরা ভিশন"
-        >
-          <Camera className="w-5 h-5" />
-          <span className="text-[9px] mt-0.5">ক্যামেরা</span>
+          <div className="flex items-center justify-between text-[9px] font-orbitron text-cyan-300 mb-0.5">
+            <span>RESEARCH / CODE</span>
+            <FileText className="w-3 h-3" />
+          </div>
+          <p className="text-[11px] text-slate-300 truncate">
+            {latestResearch?.title || "সার্চ বা স্ক্যান রিপোর্ট"}
+          </p>
         </button>
       </footer>
+
+      {/* ৬. স্লাইড-আপ মডাল ড্রয়ার (MEMORY / CHAT / SOUL / LOG / TASKS / RESEARCH) */}
+      {activeDrawer && (
+        <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3">
+          <div className="w-full max-w-md max-h-[78dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
+            <div className="flex items-center justify-between pb-2 mb-3 border-b border-emerald-500/20">
+              <span className="font-orbitron text-xs font-bold tracking-wider text-emerald-300 uppercase">
+                {activeDrawer === "memory" && "🧠 MAYA MEMORY"}
+                {activeDrawer === "chat" && "💬 TEXT COMMAND / CHAT"}
+                {activeDrawer === "soul" && "✨ PERSONALITY SOUL"}
+                {activeDrawer === "log" && "📟 SYSTEM LOGS"}
+                {activeDrawer === "tasks" && "✅ TODAY TASKS"}
+                {activeDrawer === "research" && "📰 DEEP RESEARCH & CODE"}
+              </span>
+              <button
+                onClick={() => setActiveDrawer(null)}
+                className="p-1 rounded-lg bg-slate-900 border border-slate-700 text-slate-300"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-y-auto space-y-2 text-xs">
+              {activeDrawer === "soul" && (
+                <div className="space-y-2">
+                  {(Object.keys(MODE_INFO) as PersonalityMode[]).map((m) => (
+                    <button
+                      key={m}
+                      onClick={() => handleModeSwitch(m)}
+                      className={`w-full text-left p-3 rounded-xl border transition ${
+                        mode === m
+                          ? "bg-emerald-500/15 border-emerald-400 text-white"
+                          : "bg-slate-950/70 border-slate-800 text-slate-300"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between font-semibold">
+                        <span>{MODE_INFO[m].label}</span>
+                        <span className="text-[10px] font-orbitron text-cyan-300">
+                          {MODE_INFO[m].badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-400 mt-0.5">
+                        {MODE_INFO[m].desc}
+                      </p>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {activeDrawer === "chat" && (
+                <div className="space-y-3">
+                  <p className="text-[11px] text-slate-400">
+                    কথা বলার পাশাপাশি লিখেও মায়াকে কোড বা কাজের নির্দেশ দিতে পারো:
+                  </p>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={chatInput}
+                      onChange={(e) => setChatInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") handleSendChatText();
+                      }}
+                      placeholder="এখানে লিখুন..."
+                      className="flex-1 rounded-xl bg-slate-950 border border-cyan-500/40 px-3 py-2 text-slate-100 outline-none"
+                    />
+                    <button
+                      onClick={handleSendChatText}
+                      className="px-3 rounded-xl bg-cyan-500 text-slate-950 font-bold"
+                    >
+                      <Send className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {activeDrawer === "memory" && (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newMemoryText}
+                      onChange={(e) => setNewMemoryText(e.target.value)}
+                      placeholder="নতুন তথ্য মনে রাখতে বলুন..."
+                      className="flex-1 rounded-lg bg-slate-950 border border-amber-500/35 px-3 py-2 outline-none"
+                    />
+                    <button
+                      onClick={() => {
+                        if (!newMemoryText.trim()) return;
+                        const res = addMemory(newMemoryText);
+                        setMemories(res.memories);
+                        setNewMemoryText("");
+                      }}
+                      className="px-3 rounded-lg bg-amber-500 text-slate-950 font-bold"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {memories.length === 0 ? (
+                    <p className="text-slate-400 py-3 text-center">
+                      এখনো কোনো মেমোরি সেভ নেই।
+                    </p>
+                  ) : (
+                    memories.map((m) => (
+                      <div
+                        key={m.id}
+                        className="rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2 text-slate-200"
+                      >
+                        • {m.fact}
+                      </div>
+                    ))
+                  )}
+                  {memories.length > 0 && (
+                    <button
+                      onClick={() => {
+                        clearMemories();
+                        setMemories([]);
+                      }}
+                      className="flex items-center gap-1 text-rose-400 pt-1"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" /> সব মেমোরি মুছুন
+                    </button>
+                  )}
+                </div>
+              )}
+
+              {activeDrawer === "tasks" && (
+                <div className="space-y-2">
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newTaskText}
+                      onChange={(e) => setNewTaskText(e.target.value)}
+                      placeholder="নতুন কাজ যোগ করুন..."
+                      className="flex-1 rounded-lg bg-slate-950 border border-amber-500/35 px-3 py-2 outline-none"
+                    />
+                    <button
+                      onClick={() => {
+                        if (!newTaskText.trim()) return;
+                        const res = addTask(newTaskText);
+                        setTasks(res.tasks);
+                        setNewTaskText("");
+                      }}
+                      className="px-3 rounded-lg bg-amber-500 text-slate-950 font-bold"
+                    >
+                      <Plus className="w-4 h-4" />
+                    </button>
+                  </div>
+                  {tasks.length === 0 ? (
+                    <p className="text-slate-400 py-3 text-center">
+                      আজকের কোনো টাস্ক নেই।
+                    </p>
+                  ) : (
+                    tasks.map((t) => (
+                      <div
+                        key={t.id}
+                        className="flex items-center justify-between rounded-lg bg-slate-950/80 border border-slate-800 px-3 py-2"
+                      >
+                        <button
+                          onClick={() => setTasks(toggleTaskById(t.id))}
+                          className={`flex items-center gap-2 text-left flex-1 ${
+                            t.done ? "line-through text-slate-500" : "text-slate-100"
+                          }`}
+                        >
+                          <CheckCircle2
+                            className={`w-4 h-4 shrink-0 ${
+                              t.done ? "text-emerald-400" : "text-slate-600"
+                            }`}
+                          />
+                          <span>{t.title}</span>
+                        </button>
+                        <button
+                          onClick={() => setTasks(deleteTaskById(t.id))}
+                          className="text-rose-400 pl-2"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {activeDrawer === "research" && (
+                <div className="space-y-2.5">
+                  {researchItems.length === 0 ? (
+                    <p className="text-slate-400 py-4 text-center">
+                      এখনো কোনো সার্চ বা কোড স্ক্যান রিপোর্ট নেই। মায়াকে আজকের খবর বা প্রজেক্ট স্ক্যান করতে বলুন!
+                    </p>
+                  ) : (
+                    researchItems.map((r, i) => (
+                      <div
+                        key={i}
+                        className="rounded-xl bg-slate-950/90 border border-cyan-500/30 p-3 space-y-1"
+                      >
+                        <div className="flex items-center justify-between text-cyan-300 font-semibold">
+                          <span>{r.title}</span>
+                          <span className="text-[10px] text-slate-500">
+                            {r.time}
+                          </span>
+                        </div>
+                        <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
+                          {r.content}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+
+              {activeDrawer === "log" && (
+                <div className="space-y-1 font-mono text-[11px] text-emerald-300/90">
+                  {logs.length === 0 ? (
+                    <p className="text-slate-400 font-sans">এখনো কোনো লগ নেই।</p>
+                  ) : (
+                    logs.map((l, idx) => (
+                      <div
+                        key={idx}
+                        className="border-b border-slate-800/70 pb-1 break-all"
+                      >
+                        {l}
+                      </div>
+                    ))
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
 
       <SettingsModal
         isOpen={settingsOpen}
