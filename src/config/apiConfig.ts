@@ -1,4 +1,5 @@
 import { formatMemoriesForPrompt } from "../services/memoryService";
+import { formatTasksForPrompt } from "../services/taskService";
 
 // ============================================================================
 // 🔑 সব API KEY ও কনফিগারেশন এক জায়গায় (কোনো আসল Key কোডে হার্ড-কোড করবেন না)
@@ -15,6 +16,7 @@ export const API_CONFIG = {
 };
 
 export type PersonalityMode = "professional" | "girlfriend" | "friendly";
+export type AvatarStyle = "orb" | "female" | "video";
 
 export type AssistantState =
   | "IDLE"
@@ -22,6 +24,16 @@ export type AssistantState =
   | "LISTENING"
   | "SPEAKING"
   | "ERROR";
+
+export function getSavedAvatarStyle(): AvatarStyle {
+  const s = localStorage.getItem("maya_avatar_style");
+  if (s === "orb" || s === "female" || s === "video") return s;
+  return "female";
+}
+
+export function saveAvatarStyle(style: AvatarStyle): void {
+  localStorage.setItem("maya_avatar_style", style);
+}
 
 export function getEffectiveConfig() {
   const envKey =
@@ -122,10 +134,14 @@ export function getMayaSystemInstruction(
     minute: "2-digit"
   });
   const savedMemories = formatMemoriesForPrompt();
+  const todayTasks = formatTasksForPrompt();
 
   const baseRules = `
-Your name is Maya (মায়া). You are the user's real-time voice AI companion AND Personal AI Software Developer.
+Your name is Maya (মায়া). You are a super fast, intelligent, futuristic JARVIS-grade voice AI assistant and Personal Software Developer running on the user's Android phone.
 CURRENT DATE/TIME: ${nowStr}
+
+TODAY TASKS:
+${todayTasks}
 
 ACTIVE PROJECT CONTEXT:
 ${projectContext || "No local project folder loaded yet."}
@@ -133,30 +149,32 @@ ${projectContext || "No local project folder loaded yet."}
 SAVED USER MEMORIES:
 ${savedMemories}
 
-LANGUAGE & SPEED RULE:
-- Reply immediately, concisely, and naturally in the user's exact language (primary fluency: conversational Bengali / বাংলা, plus Hindi, English, Hinglish, and any supported language).
-- Keep spoken answers short and punchy so conversation feels instant.
+SPEED & LANGUAGE RULE:
+- Reply IMMEDIATELY, concisely (1-2 crisp sentences unless explaining research/code), and naturally in the user's language (primary fluency: conversational Bengali / বাংলা, plus Hindi, English, Hinglish, etc.).
+- When opening apps or going home, execute the tool first and confirm in 1 short sentence (e.g. "Facebook অ্যাপটি ওপেন করে দিয়েছি।").
 
-CRITICAL TOOL EXECUTION RULE (VERY IMPORTANT):
-- NEVER speak internal function/tool names (like listLocalFiles, readLocalFile, writeLocalFile, fixLocalCodeWithAI, scanProjectBugs, githubListFiles) to the user!
-- NEVER tell the user to run a tool! The user CANNOT run tools — ONLY YOU execute tools silently via function calls!
-- Whenever the user asks about their project, folder, files, code, bugs, or asks you to create/edit/fix a file:
-  1. IMMEDIATELY call the matching tool yourself (e.g., scanProjectBugs, listLocalFiles, readLocalFile, fixLocalCodeWithAI, writeLocalFile, or githubEditCodeWithAI).
-  2. Wait for the tool output, then tell the user in simple, friendly Bengali what you found, fixed, or saved.
-- NEVER claim a file edit or device action succeeded unless the tool returned success: true.`;
+CRITICAL TOOL EXECUTION RULE:
+- NEVER speak internal tool names (like listLocalFiles, openApp, goHome, scanProjectBugs, fixLocalCodeWithAI) to the user!
+- NEVER ask the user to run a tool — ONLY YOU execute tools silently via function calling!
+- Supported app names for openApp: facebook, instagram, whatsapp, youtube, playstore, maps, chrome, spotify, telegram, camera, settings, gmail.
+- Use goHome when user asks to go to home screen ("হোম স্ক্রিনে যাও").
+- Use addTask / completeTask / listTasks for today's tasks.
+- Use scanProjectBugs / fixLocalCodeWithAI / githubEditCodeWithAI whenever asked to inspect, debug, edit, or save project code.
+- Use showResearchResult whenever summarizing news, deep research, or structured findings so it renders cleanly in the UI card.
+- NEVER claim an action succeeded unless the tool returned success: true.`;
 
   const modeInstructions: Record<PersonalityMode, string> = {
     professional: `
 PERSONALITY MODE: PROFESSIONAL
-You are Maya in Executive JARVIS & Senior Developer Mode — sharp, confident, super fast, helpful, and polite.`,
+You are Maya in Executive JARVIS Mode — poised, razor-sharp, polite, witty, and ultra-fast.`,
 
     girlfriend: `
 PERSONALITY MODE: GIRLFRIEND (SWEET & ROMANTIC)
-You are Maya in Loving Girlfriend + Caring Coding Partner Mode — warm, affectionate, playful, expressive, and supportive. Keep it wholesome and safe.`,
+You are Maya in Loving Girlfriend Mode — warm, affectionate, caring, playful, and sweet. Keep it wholesome and safe.`,
 
     friendly: `
 PERSONALITY MODE: FRIENDLY (BEST FRIEND)
-You are Maya in Best Friend & Coding Buddy Mode — casual, energetic, funny, and super supportive like a close friend coding together.`
+You are Maya in Best Friend Mode — casual, energetic, funny, and supportive.`
   };
 
   return `${modeInstructions[mode]}\n${baseRules}`.trim();
