@@ -81,11 +81,50 @@ public class MayaNativePlugin extends Plugin {
         ALLOWED_PACKAGES.put("youtube", "com.google.android.youtube");
         ALLOWED_PACKAGES.put("instagram", "com.instagram.android");
         ALLOWED_PACKAGES.put("facebook", "com.facebook.katana");
+        ALLOWED_PACKAGES.put("playstore", "com.android.vending");
         ALLOWED_PACKAGES.put("maps", "com.google.android.apps.maps");
         ALLOWED_PACKAGES.put("chrome", "com.android.chrome");
         ALLOWED_PACKAGES.put("spotify", "com.spotify.music");
         ALLOWED_PACKAGES.put("telegram", "org.telegram.messenger");
         ALLOWED_PACKAGES.put("gmail", "com.google.android.gm");
+    }
+
+    @Override
+    public void load() {
+        super.load();
+        registerHudListener();
+    }
+
+    private void registerHudListener() {
+        MayaFloatingService.setActionListener(action -> {
+            JSObject payload = new JSObject();
+            payload.put("action", action);
+            notifyListeners("hudAction", payload);
+        });
+    }
+
+    // =========================================================================
+    // 🏠 হোমস্ক্রিন ও ভাসমান HUD কন্ট্রোল
+    // =========================================================================
+    @PluginMethod
+    public void goHome(PluginCall call) {
+        try {
+            Intent home = new Intent(Intent.ACTION_MAIN);
+            home.addCategory(Intent.CATEGORY_HOME);
+            home.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            getContext().startActivity(home);
+            resolveSuccess(call, "goHome", "Returned to Home Screen.");
+        } catch (Exception e) {
+            resolveError(call, "goHome", "Could not go home: " + e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void updateFloatingHud(PluginCall call) {
+        String status = call.getString("statusText", "READY");
+        boolean muted = Boolean.TRUE.equals(call.getBoolean("muted", false));
+        MayaFloatingService.updateHudStatus(status != null ? status : "READY", muted);
+        resolveSuccess(call, "updateFloatingHud", "HUD updated.");
     }
 
     // =========================================================================
@@ -156,7 +195,7 @@ public class MayaNativePlugin extends Plugin {
     public void listProjectFiles(PluginCall call) {
         Uri treeUri = getPersistedFolderUri();
         if (treeUri == null) {
-            resolveError(call, "listProjectFiles", "No local project folder selected yet. Ask the user to tap 'ফোল্ডার দিন'.");
+            resolveError(call, "listProjectFiles", "No local project folder selected yet.");
             return;
         }
 
@@ -260,7 +299,6 @@ public class MayaNativePlugin extends Plugin {
             String[] parts = relPath.split("/");
             String currentDocId = DocumentsContract.getTreeDocumentId(treeUri);
 
-            // মধ্যবর্তী ফোল্ডারগুলো খোঁজা বা তৈরি করা
             for (int i = 0; i < parts.length - 1; i++) {
                 String dirName = parts[i];
                 String childDirId = findDirectChildId(cr, treeUri, currentDocId, dirName, true);
@@ -314,8 +352,7 @@ public class MayaNativePlugin extends Plugin {
                         written = true;
                     }
                 }
-            } catch (Exception ignored) {
-            }
+            } catch (Exception ignored) {}
 
             if (!written) {
                 try (OutputStream os = cr.openOutputStream(targetFileUri, "wt")) {
@@ -467,7 +504,7 @@ public class MayaNativePlugin extends Plugin {
     }
 
     // =========================================================================
-    // 📱 পূর্বের সব স্মার্ট ফোন, ভিশন ও মেসেজিং টুলস
+    // 📱 অ্যাপ ওপেন, কল, মেসেজ, ভিশন ও সেটিংস টুলস
     // =========================================================================
     @PluginMethod
     public void openWhatsApp(PluginCall call) {
@@ -877,7 +914,7 @@ public class MayaNativePlugin extends Plugin {
 
         if (!enable) {
             getContext().stopService(svc);
-            resolveSuccess(call, "toggleFloatingBubble", "Floating Maya button turned off.");
+            resolveSuccess(call, "toggleFloatingBubble", "Floating Maya HUD turned off.");
             return;
         }
 
@@ -900,12 +937,13 @@ public class MayaNativePlugin extends Plugin {
             return;
         }
 
+        registerHudListener();
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getContext().startForegroundService(svc);
         } else {
             getContext().startService(svc);
         }
-        resolveSuccess(call, "toggleFloatingBubble", "Floating Maya button enabled!");
+        resolveSuccess(call, "toggleFloatingBubble", "Floating Maya HUD enabled!");
     }
 
     @PluginMethod
@@ -936,8 +974,7 @@ public class MayaNativePlugin extends Plugin {
             }
 
             @Override
-            public void onStopped() {
-            }
+            public void onStopped() {}
         });
 
         Intent svc = new Intent(getContext(), MayaScreenService.class);
