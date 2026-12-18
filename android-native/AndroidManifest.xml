@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
@@ -23,11 +24,16 @@
         <package android:name="com.google.android.youtube" />
         <package android:name="com.instagram.android" />
         <package android:name="com.facebook.katana" />
+        <package android:name="com.android.vending" />
         <package android:name="com.google.android.apps.maps" />
         <package android:name="com.android.chrome" />
         <package android:name="com.spotify.music" />
         <package android:name="org.telegram.messenger" />
         <package android:name="com.google.android.gm" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="https" />
@@ -67,15 +73,15 @@
             </intent-filter>
         </activity>
 
-        <!-- ভাসমান মায়া বাটন সার্ভিস -->
+        <!-- ভাসমান MAYA HUD ও ব্যাকগ্রাউন্ড মাইক্রোফোন সার্ভিস -->
         <service
             android:name=".MayaFloatingService"
             android:enabled="true"
             android:exported="false"
-            android:foregroundServiceType="specialUse">
+            android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Floating Maya AI assistant quick access overlay" />
+                android:value="Floating Maya AI HUD quick access overlay" />
         </service>
 
         <!-- লাইভ স্ক্রিন স্ক্যান সার্ভিস -->
