@@ -9,6 +9,7 @@ import { executeDeviceTool, listLocalProjectFiles } from "./deviceBridge";
 import { executeDeveloperTool, isDeveloperTool } from "./developerAgent";
 import {
   triggerAndWatchShortVideo,
+  type MediaMode,
   type VideoJobUpdate
 } from "./videoStudioService";
 
@@ -36,13 +37,17 @@ const TOOL_DECLARATIONS = [
   {
     name: "createShortVideo",
     description:
-      "Creates a vertical 9:16 Bengali short news/fact MP4 video with real photos or AI images and Bengali female voiceover, ready to download inside the app.",
+      "Creates a vertical 9:16 Bengali short MP4 video with Maya's natural voice. Set mediaMode to 'photo' for still photos, 'video' for stock video clips, 'movie' for movie reviews, 'custom' for user's uploaded trailer clips, or 'auto'.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         topic: {
           type: Type.STRING,
-          description: "The news topic, story, or subject for the short video"
+          description: "The news topic, movie name, or subject for the short video"
+        },
+        mediaMode: {
+          type: Type.STRING,
+          description: "One of: auto, photo, video, movie, custom"
         }
       },
       required: ["topic"]
@@ -522,7 +527,16 @@ export class GeminiLiveService {
 
           if (call.name === "createShortVideo") {
             const topic = String(args.topic || "আজকের গুরুত্বপূর্ণ খবর");
-            const res = await triggerAndWatchShortVideo(topic, (u) => {
+            const rawMode = String(args.mediaMode || "auto").toLowerCase();
+            const mediaMode: MediaMode =
+              rawMode === "photo" ||
+              rawMode === "video" ||
+              rawMode === "movie" ||
+              rawMode === "custom"
+                ? rawMode
+                : "auto";
+
+            const res = await triggerAndWatchShortVideo(topic, mediaMode, (u) => {
               this.callbacks.onVideoUpdate?.(u);
             });
             this.callbacks.onActionLog(
