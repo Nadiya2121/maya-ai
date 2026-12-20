@@ -17,7 +17,8 @@ import {
   Trash2,
   X,
   Send,
-  FileText
+  Film,
+  Download
 } from "lucide-react";
 import type { PluginListenerHandle } from "@capacitor/core";
 import {
@@ -33,6 +34,7 @@ import {
   type ResearchResultItem
 } from "./services/geminiLive";
 import {
+  executeDeviceTool,
   getLocalProjectFolderInfo,
   isNativeAndroid,
   pickLocalProjectFolder,
@@ -55,6 +57,12 @@ import {
   getMemories,
   type MemoryItem
 } from "./services/memoryService";
+import {
+  getSavedVideos,
+  triggerAndWatchShortVideo,
+  type GeneratedVideoItem,
+  type VideoJobUpdate
+} from "./services/videoStudioService";
 import { RealisticAvatar } from "./components/RealisticAvatar";
 import { SettingsModal } from "./components/SettingsModal";
 
@@ -136,6 +144,11 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
   const [researchItems, setResearchItems] = useState<ResearchResultItem[]>([]);
+  const [videos, setVideos] = useState<GeneratedVideoItem[]>(() =>
+    getSavedVideos()
+  );
+  const [videoJob, setVideoJob] = useState<VideoJobUpdate | null>(null);
+  const [manualVideoTopic, setManualVideoTopic] = useState("");
 
   const isSessionActiveRef = useRef(false);
   const isMutedRef = useRef(false);
@@ -155,6 +168,16 @@ export default function App() {
       second: "2-digit"
     });
     setLogs((prev) => [`[${t}] ${line}`, ...prev].slice(0, 40));
+  };
+
+  const handleVideoJobUpdate = (u: VideoJobUpdate) => {
+    setVideoJob(u);
+    setStatusMessage(u.message);
+    pushLog(u.message);
+    if (u.status === "ready") {
+      setVideos(getSavedVideos());
+      setActiveDrawer("research");
+    }
   };
 
   const audioEngine = useMemo(
@@ -282,6 +305,9 @@ export default function App() {
       },
       onResearchResult: (item) => {
         setResearchItems((prev) => [item, ...prev].slice(0, 12));
+      },
+      onVideoUpdate: (u) => {
+        handleVideoJobUpdate(u);
       }
     });
   }
@@ -357,10 +383,7 @@ export default function App() {
     isMutedRef.current = next;
     setIsMuted(next);
     setStatusMessage(next ? "🔇 মাইক মিউট করা হয়েছে" : "🎙️ মাইক আনমিউট হয়েছে");
-    void syncFloatingHudState(
-      next ? "MUTED" : assistantState,
-      next
-    );
+    void syncFloatingHudState(next ? "MUTED" : assistantState, next);
   };
 
   const isLive =
@@ -501,14 +524,29 @@ export default function App() {
     setActiveDrawer(null);
   };
 
+  const handleManualCreateVideo = async () => {
+    const t = manualVideoTopic.trim();
+    if (!t) return;
+    setManualVideoTopic("");
+    await triggerAndWatchShortVideo(t, handleVideoJobUpdate);
+  };
+
+  const handleDownloadVideo = (mp4Url: string) => {
+    if (isNativeAndroid()) {
+      void executeDeviceTool("openUrl", { url: mp4Url });
+    } else {
+      window.open(mp4Url, "_blank", "noopener,noreferrer");
+    }
+  };
+
   const openTasksCount = tasks.filter((t) => !t.done).length;
   const latestResearch = researchItems[0];
+  const latestVideo = videos[0];
 
   return (
     <div className="relative h-[100dvh] w-full flex flex-col justify-between overflow-hidden bg-[#030a0c] text-slate-100">
       <div className="cyber-grid fixed inset-0 pointer-events-none" />
 
-      {/* ১. উপরের HUD বার */}
       <header className="relative z-10 flex items-center justify-between px-3 pt-2.5 pb-1.5 border-b border-emerald-500/20 bg-[#041014]/90 backdrop-blur-md">
         <div className="flex items-center gap-2 min-w-0">
           <span
@@ -557,7 +595,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* ২. LIVE CAMERA ও SHARE SCREEN বাটন রো */}
       <div className="relative z-10 grid grid-cols-2 gap-2 px-3 pt-2">
         <button
           onClick={() => void handleToggleCamera()}
@@ -584,12 +621,11 @@ export default function App() {
         </button>
       </div>
 
-      {/* ৩. ডুয়াল TRANSCRIPT প্যানেল (MAYA | YOU) */}
       <section className="relative z-10 px-3 pt-2">
         <div className="cyber-panel rounded-xl border border-emerald-500/35 px-3 py-2">
           <div className="flex items-center justify-between text-[9px] font-orbitron tracking-widest text-emerald-400/80 mb-1">
             <span>TRANSCRIPT</span>
-            <span className="truncate max-w-[65%] text-right text-amber-300/90 font-sans">
+            <span className="truncate max-w-[68%] text-right text-amber-300/90 font-sans">
               {statusMessage}
             </span>
           </div>
@@ -614,7 +650,6 @@ export default function App() {
         </div>
       </section>
 
-      {/* ক্যামেরা বা ওয়েব-স্ক্রিন মিনি প্রিভিউ */}
       {(cameraActive || (screenScanActive && !isNativeAndroid())) && (
         <div className="fixed right-3 top-36 z-30 w-20 h-28 rounded-xl overflow-hidden border border-cyan-400 bg-black shadow-2xl">
           <video
@@ -627,9 +662,7 @@ export default function App() {
         </div>
       )}
 
-      {/* ৪. মাঝখানের কোর সেকশন: বামে ৪টি বাটন + ডানে হলোগ্রাম ও START/STOP AI */}
       <main className="relative z-10 flex-1 flex items-center justify-between px-3 gap-2 min-h-0">
-        {/* বাম পাশের ৪টি কন্ট্রোল ট্যাব */}
         <div className="flex flex-col gap-2 w-[92px] shrink-0">
           <button
             onClick={() => {
@@ -667,7 +700,6 @@ export default function App() {
           </button>
         </div>
 
-        {/* ডান/মাঝখানের হলোগ্রাম + START / STOP বাটন */}
         <div className="flex-1 flex flex-col items-center justify-center min-w-0">
           <RealisticAvatar
             assistantState={assistantState}
@@ -724,7 +756,6 @@ export default function App() {
         </div>
       </main>
 
-      {/* ৫. নিচের TODAY TASKS + DEEP RESEARCH CARDS */}
       <footer className="relative z-10 grid grid-cols-2 gap-2 px-3 pb-3 pt-1">
         <button
           onClick={() => {
@@ -745,23 +776,29 @@ export default function App() {
         </button>
 
         <button
-          onClick={() => setActiveDrawer("research")}
+          onClick={() => {
+            setVideos(getSavedVideos());
+            setActiveDrawer("research");
+          }}
           className="cyber-panel text-left rounded-xl border border-cyan-500/35 px-3 py-2 active:scale-[0.98] transition"
         >
           <div className="flex items-center justify-between text-[9px] font-orbitron text-cyan-300 mb-0.5">
-            <span>RESEARCH / CODE</span>
-            <FileText className="w-3 h-3" />
+            <span>VIDEO STUDIO</span>
+            <Film className="w-3 h-3" />
           </div>
           <p className="text-[11px] text-slate-300 truncate">
-            {latestResearch?.title || "সার্চ বা স্ক্যান রিপোর্ট"}
+            {videoJob?.status === "building"
+              ? "⏳ ভিডিও তৈরি হচ্ছে..."
+              : latestVideo?.topic ||
+                latestResearch?.title ||
+                "ভিডিও বানান / ডাউনলোড"}
           </p>
         </button>
       </footer>
 
-      {/* ৬. স্লাইড-আপ মডাল ড্রয়ার (MEMORY / CHAT / SOUL / LOG / TASKS / RESEARCH) */}
       {activeDrawer && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3">
-          <div className="w-full max-w-md max-h-[78dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
+          <div className="w-full max-w-md max-h-[82dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 mb-3 border-b border-emerald-500/20">
               <span className="font-orbitron text-xs font-bold tracking-wider text-emerald-300 uppercase">
                 {activeDrawer === "memory" && "🧠 MAYA MEMORY"}
@@ -769,7 +806,7 @@ export default function App() {
                 {activeDrawer === "soul" && "✨ PERSONALITY SOUL"}
                 {activeDrawer === "log" && "📟 SYSTEM LOGS"}
                 {activeDrawer === "tasks" && "✅ TODAY TASKS"}
-                {activeDrawer === "research" && "📰 DEEP RESEARCH & CODE"}
+                {activeDrawer === "research" && "🎬 VIDEO STUDIO & RESEARCH"}
               </span>
               <button
                 onClick={() => setActiveDrawer(null)}
@@ -779,7 +816,7 @@ export default function App() {
               </button>
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-2 text-xs">
+            <div className="flex-1 overflow-y-auto space-y-2.5 text-xs">
               {activeDrawer === "soul" && (
                 <div className="space-y-2">
                   {(Object.keys(MODE_INFO) as PersonalityMode[]).map((m) => (
@@ -809,7 +846,7 @@ export default function App() {
               {activeDrawer === "chat" && (
                 <div className="space-y-3">
                   <p className="text-[11px] text-slate-400">
-                    কথা বলার পাশাপাশি লিখেও মায়াকে কোড বা কাজের নির্দেশ দিতে পারো:
+                    কথা বলার পাশাপাশি লিখেও মায়াকে কোড, ভিডিও বা কাজের নির্দেশ দিতে পারো:
                   </p>
                   <div className="flex gap-2">
                     <input
@@ -940,29 +977,82 @@ export default function App() {
               )}
 
               {activeDrawer === "research" && (
-                <div className="space-y-2.5">
-                  {researchItems.length === 0 ? (
-                    <p className="text-slate-400 py-4 text-center">
-                      এখনো কোনো সার্চ বা কোড স্ক্যান রিপোর্ট নেই। মায়াকে আজকের খবর বা প্রজেক্ট স্ক্যান করতে বলুন!
-                    </p>
-                  ) : (
-                    researchItems.map((r, i) => (
-                      <div
-                        key={i}
-                        className="rounded-xl bg-slate-950/90 border border-cyan-500/30 p-3 space-y-1"
+                <div className="space-y-3">
+                  {/* সরাসরি ভিডিও তৈরির বক্স */}
+                  <div className="rounded-xl bg-slate-950/90 border border-cyan-500/40 p-3 space-y-2">
+                    <div className="text-cyan-300 font-semibold">
+                      🎬 নতুন বাংলা শর্ট ভিডিও বানান
+                    </div>
+                    <div className="flex gap-2">
+                      <input
+                        type="text"
+                        value={manualVideoTopic}
+                        onChange={(e) => setManualVideoTopic(e.target.value)}
+                        placeholder="টপিক বা খবর লিখুন (অথবা মুখে বলুন)..."
+                        className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none"
+                      />
+                      <button
+                        onClick={() => void handleManualCreateVideo()}
+                        className="px-3 rounded-lg bg-cyan-500 text-slate-950 font-bold"
                       >
-                        <div className="flex items-center justify-between text-cyan-300 font-semibold">
-                          <span>{r.title}</span>
-                          <span className="text-[10px] text-slate-500">
-                            {r.time}
-                          </span>
-                        </div>
-                        <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
-                          {r.content}
-                        </p>
+                        বানান
+                      </button>
+                    </div>
+                    {videoJob && (
+                      <p className="text-[11px] text-amber-300">
+                        {videoJob.message}
+                      </p>
+                    )}
+                  </div>
+
+                  {/* তৈরি হওয়া ভিডিও লিস্ট + ইনলাইন প্লেয়ার + ডাউনলোড */}
+                  {videos.map((v) => (
+                    <div
+                      key={v.id}
+                      className="rounded-xl bg-slate-950/95 border border-emerald-500/40 p-3 space-y-2"
+                    >
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-emerald-300">
+                          🎬 {v.topic}
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {v.createdAt}
+                        </span>
                       </div>
-                    ))
-                  )}
+                      <video
+                        controls
+                        playsInline
+                        preload="metadata"
+                        src={v.mp4Url}
+                        className="w-full max-h-60 rounded-lg bg-black"
+                      />
+                      <button
+                        onClick={() => handleDownloadVideo(v.mp4Url)}
+                        className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500/20 border border-emerald-400/60 py-2 text-emerald-200 font-semibold"
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>MP4 ভিডিও ডাউনলোড করুন</span>
+                      </button>
+                    </div>
+                  ))}
+
+                  {/* রিসার্চ ও কোড স্ক্যান রিপোর্ট */}
+                  {researchItems.map((r, i) => (
+                    <div
+                      key={i}
+                      className="rounded-xl bg-slate-950/90 border border-cyan-500/30 p-3 space-y-1"
+                    >
+                      <div className="flex items-center justify-between text-cyan-300 font-semibold">
+                        <span>{r.title}</span>
+                        <span className="text-[10px] text-slate-500">
+                          {r.time}
+                        </span>
+                      </div>
+                      <p className="text-slate-200 whitespace-pre-wrap leading-relaxed">
+                        {r.content}
+                      </p>
+                    </div>
+                  ))}
                 </div>
               )}
 
