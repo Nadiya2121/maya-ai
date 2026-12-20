@@ -43,6 +43,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const [model, setModel] = useState("");
   const [voiceName, setVoiceName] = useState("Aoede");
   const [githubRepo, setGithubRepo] = useState("");
+  const [githubVideoRepo, setGithubVideoRepo] = useState("");
   const [githubBranch, setGithubBranch] = useState("main");
   const [githubToken, setGithubToken] = useState("");
   const [macroUrl, setMacroUrl] = useState("");
@@ -58,6 +59,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     setModel(cfg.geminiLiveModel);
     setVoiceName(cfg.voiceName);
     setGithubRepo(cfg.githubRepo);
+    setGithubVideoRepo(
+      localStorage.getItem("maya_github_video_repo") || cfg.githubVideoRepo
+    );
     setGithubBranch(cfg.githubBranch || "main");
     setGithubToken(cfg.githubToken);
     setMacroUrl(cfg.macrodroidWebhook);
@@ -82,6 +86,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       geminiLiveModel: model,
       voiceName,
       githubRepo,
+      githubVideoRepo,
       githubBranch,
       githubToken,
       macrodroidWebhook: macroUrl,
@@ -141,7 +146,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const handleResetAvatar = async () => {
     await clearAllAvatarMedia();
     onMediaChanged();
-    setStatusMsg("🔄 ডিফল্ট 3D মায়া অবতারে ফিরে গেছে।");
+    setStatusMsg("🔄 ডিফল্ট হলোগ্রাম অবতারে ফিরে গেছে।");
   };
 
   return (
@@ -206,11 +211,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             </div>
           </div>
 
-          {/* 💻 পার্সোনাল ডেভেলপার সেটআপ (ফোল্ডার ও GitHub) */}
+          {/* 💻 ডেভেলপার + 🎬 ভিডিও স্টুডিও সেটআপ */}
           <div className="rounded-xl border border-emerald-500/35 bg-[#04141d] p-3 space-y-2">
             <div className="flex items-center gap-1.5 font-semibold text-emerald-300">
               <FolderGit2 className="w-4 h-4" />
-              <span>পার্সোনাল ডেভেলপার সেটআপ (কোড এডিট ও সেভ)</span>
+              <span>ফোল্ডার, GitHub ও ভিডিও স্টুডিও</span>
             </div>
 
             <button
@@ -228,13 +233,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <div className="grid grid-cols-3 gap-2 pt-1">
               <div className="col-span-2">
                 <label className="block text-slate-400 mb-1">
-                  GitHub Repo (যেমন: Nadiya2121/maya-ai)
+                  GitHub App Repo
                 </label>
                 <input
                   type="text"
                   value={githubRepo}
                   onChange={(e) => setGithubRepo(e.target.value)}
-                  placeholder="username/repo-name"
+                  placeholder="Nadiya2121/maya-ai"
                   className="w-full rounded-lg bg-[#040a18] border border-slate-700 px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-400"
                 />
               </div>
@@ -252,7 +257,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             <div>
               <label className="block text-slate-400 mb-1">
-                GitHub Token (ফোনেই নিরাপদ থাকবে)
+                Video Studio Repo (ভিডিও তৈরির রিপো)
+              </label>
+              <input
+                type="text"
+                value={githubVideoRepo}
+                onChange={(e) => setGithubVideoRepo(e.target.value)}
+                placeholder="Nadiya2121/maya-video-studio"
+                className="w-full rounded-lg bg-[#040a18] border border-slate-700 px-2.5 py-1.5 text-slate-100 outline-none focus:border-emerald-400"
+              />
+            </div>
+
+            <div>
+              <label className="block text-slate-400 mb-1">
+                GitHub Token (ভিডিও ও কোডের জন্য)
               </label>
               <input
                 type="password"
@@ -300,7 +318,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
           <div className="rounded-xl border border-slate-800 bg-[#050c1f] p-3 space-y-2">
             <span className="block font-semibold text-slate-200">
-              ⚡ স্মার্ট বাটন ও মেমোরি
+              ⚡ ভাসমান MAYA HUD ও মেমোরি
             </span>
 
             <div className="grid grid-cols-2 gap-2">
@@ -343,13 +361,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           <div className="rounded-xl border border-slate-800 bg-[#050c1f] p-3 space-y-2">
             <div className="flex items-center justify-between">
               <span className="font-semibold text-slate-200">
-                🎭 রিয়েলিস্টিক মেয়ে অবতার (এক্সপ্রেশনসহ)
+                🎭 রিয়েলিস্টিক মেয়ে ভিডিও (Video মোডের জন্য)
               </span>
               <button
                 onClick={handleResetAvatar}
                 className="flex items-center gap-1 text-[11px] text-amber-300 hover:underline"
               >
-                <RotateCcw className="w-3 h-3" /> ডিফল্ট 3D
+                <RotateCcw className="w-3 h-3" /> ডিফল্ট
               </button>
             </div>
 
@@ -395,21 +413,6 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   className="hidden"
                   onChange={(e) =>
                     void handleFileUpload("speakingVideo", e.target.files?.[0])
-                  }
-                />
-              </label>
-
-              <label className="flex items-center justify-between rounded-lg bg-slate-900/90 border border-slate-700 px-3 py-2 cursor-pointer">
-                <span className="flex items-center gap-1.5 text-slate-200">
-                  <Upload className="w-3.5 h-3.5 text-amber-400" />
-                  কাস্টম 3D মডেল (.glb)
-                </span>
-                <input
-                  type="file"
-                  accept=".glb,.gltf"
-                  className="hidden"
-                  onChange={(e) =>
-                    void handleFileUpload("customGlb", e.target.files?.[0])
                   }
                 />
               </label>
