@@ -18,7 +18,8 @@ import {
   X,
   Send,
   Film,
-  Download
+  Download,
+  Upload
 } from "lucide-react";
 import type { PluginListenerHandle } from "@capacitor/core";
 import {
@@ -58,9 +59,15 @@ import {
   type MemoryItem
 } from "./services/memoryService";
 import {
+  clearCustomClipsInStudio,
+  deleteGeneratedVideo,
   getSavedVideos,
+  listCustomClipsInStudio,
   triggerAndWatchShortVideo,
+  uploadCustomClipToStudio,
+  type CustomClipInfo,
   type GeneratedVideoItem,
+  type MediaMode,
   type VideoJobUpdate
 } from "./services/videoStudioService";
 import { RealisticAvatar } from "./components/RealisticAvatar";
@@ -86,6 +93,14 @@ const MODE_INFO: Record<
     badge: "FRIEND"
   }
 };
+
+const MEDIA_MODE_LABELS: Array<{ id: MediaMode; label: string }> = [
+  { id: "auto", label: "অটো" },
+  { id: "photo", label: "📷 ছবি" },
+  { id: "video", label: "🎥 ভিডিও" },
+  { id: "movie", label: "🍿 মুভি" },
+  { id: "custom", label: "🎬 কাস্টম" }
+];
 
 type DrawerType =
   | "memory"
@@ -144,11 +159,16 @@ export default function App() {
   const [chatInput, setChatInput] = useState("");
   const [logs, setLogs] = useState<string[]>([]);
   const [researchItems, setResearchItems] = useState<ResearchResultItem[]>([]);
+
   const [videos, setVideos] = useState<GeneratedVideoItem[]>(() =>
     getSavedVideos()
   );
   const [videoJob, setVideoJob] = useState<VideoJobUpdate | null>(null);
   const [manualVideoTopic, setManualVideoTopic] = useState("");
+  const [selectedMediaMode, setSelectedMediaMode] = useState<MediaMode>("auto");
+  const [customClips, setCustomClips] = useState<CustomClipInfo[]>([]);
+  const [clipMsg, setClipMsg] = useState<string>("");
+  const [deletingVideoId, setDeletingVideoId] = useState<string | null>(null);
 
   const isSessionActiveRef = useRef(false);
   const isMutedRef = useRef(false);
@@ -524,11 +544,18 @@ export default function App() {
     setActiveDrawer(null);
   };
 
+  const openVideoDrawer = () => {
+    setVideos(getSavedVideos());
+    setClipMsg("");
+    setActiveDrawer("research");
+    void listCustomClipsInStudio().then(setCustomClips);
+  };
+
   const handleManualCreateVideo = async () => {
     const t = manualVideoTopic.trim();
     if (!t) return;
     setManualVideoTopic("");
-    await triggerAndWatchShortVideo(t, handleVideoJobUpdate);
+    await triggerAndWatchShortVideo(t, selectedMediaMode, handleVideoJobUpdate);
   };
 
   const handleDownloadVideo = (mp4Url: string) => {
@@ -537,6 +564,33 @@ export default function App() {
     } else {
       window.open(mp4Url, "_blank", "noopener,noreferrer");
     }
+  };
+
+  const handleDeleteVideo = async (videoId: string) => {
+    setDeletingVideoId(videoId);
+    const res = await deleteGeneratedVideo(videoId);
+    setVideos(res.videos);
+    setDeletingVideoId(null);
+    setStatusMessage(
+      res.githubDeleted
+        ? "🗑️ ভিডিও অ্যাপ ও GitHub থেকে ডিলিট হয়েছে!"
+        : "🗑️ ভিডিও তালিকা থেকে ডিলিট হয়েছে!"
+    );
+  };
+
+  const handleUploadCustomClip = async (file: File | undefined) => {
+    if (!file) return;
+    setClipMsg("⏳ ক্লিপ আপলোড হচ্ছে...");
+    const res = await uploadCustomClipToStudio(file);
+    setClipMsg(res.success ? res.message || "✅ আপলোড হয়েছে!" : `⚠️ ${res.error}`);
+    setCustomClips(await listCustomClipsInStudio());
+  };
+
+  const handleClearCustomClips = async () => {
+    setClipMsg("⏳ ক্লিপ মুছে ফেলা হচ্ছে...");
+    const res = await clearCustomClipsInStudio();
+    setClipMsg(res.message);
+    setCustomClips(await listCustomClipsInStudio());
   };
 
   const openTasksCount = tasks.filter((t) => !t.done).length;
@@ -776,10 +830,7 @@ export default function App() {
         </button>
 
         <button
-          onClick={() => {
-            setVideos(getSavedVideos());
-            setActiveDrawer("research");
-          }}
+          onClick={openVideoDrawer}
           className="cyber-panel text-left rounded-xl border border-cyan-500/35 px-3 py-2 active:scale-[0.98] transition"
         >
           <div className="flex items-center justify-between text-[9px] font-orbitron text-cyan-300 mb-0.5">
@@ -798,7 +849,7 @@ export default function App() {
 
       {activeDrawer && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3">
-          <div className="w-full max-w-md max-h-[82dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
+          <div className="w-full max-w-md max-h-[84dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 mb-3 border-b border-emerald-500/20">
               <span className="font-orbitron text-xs font-bold tracking-wider text-emerald-300 uppercase">
                 {activeDrawer === "memory" && "🧠 MAYA MEMORY"}
@@ -978,17 +1029,34 @@ export default function App() {
 
               {activeDrawer === "research" && (
                 <div className="space-y-3">
-                  {/* সরাসরি ভিডিও তৈরির বক্স */}
+                  {/* ১. নতুন ভিডিও তৈরি + মিডিয়া মোড */}
                   <div className="rounded-xl bg-slate-950/90 border border-cyan-500/40 p-3 space-y-2">
                     <div className="text-cyan-300 font-semibold">
                       🎬 নতুন বাংলা শর্ট ভিডিও বানান
                     </div>
+
+                    <div className="flex flex-wrap gap-1">
+                      {MEDIA_MODE_LABELS.map((mm) => (
+                        <button
+                          key={mm.id}
+                          onClick={() => setSelectedMediaMode(mm.id)}
+                          className={`px-2 py-1 rounded-full text-[10px] font-semibold border transition ${
+                            selectedMediaMode === mm.id
+                              ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                              : "bg-slate-900 border-slate-700 text-slate-400"
+                          }`}
+                        >
+                          {mm.label}
+                        </button>
+                      ))}
+                    </div>
+
                     <div className="flex gap-2">
                       <input
                         type="text"
                         value={manualVideoTopic}
                         onChange={(e) => setManualVideoTopic(e.target.value)}
-                        placeholder="টপিক বা খবর লিখুন (অথবা মুখে বলুন)..."
+                        placeholder="টপিক বা মুভির নাম লিখুন..."
                         className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none"
                       />
                       <button
@@ -1005,17 +1073,49 @@ export default function App() {
                     )}
                   </div>
 
-                  {/* তৈরি হওয়া ভিডিও লিস্ট + ইনলাইন প্লেয়ার + ডাউনলোড */}
+                  {/* ২. নিজের ট্রেইলার / কাস্টম ক্লিপ আপলোড */}
+                  <div className="rounded-xl bg-slate-950/90 border border-purple-500/35 p-3 space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-purple-300 font-semibold">
+                        🎞️ কাস্টম ট্রেইলার/ক্লিপ ({customClips.length}টি)
+                      </span>
+                      {customClips.length > 0 && (
+                        <button
+                          onClick={() => void handleClearCustomClips()}
+                          className="text-[11px] text-rose-300 hover:underline"
+                        >
+                          🧹 সব মুছুন
+                        </button>
+                      )}
+                    </div>
+                    <label className="flex items-center justify-center gap-2 rounded-lg bg-purple-500/15 border border-purple-400/50 py-2 text-purple-200 font-semibold cursor-pointer">
+                      <Upload className="w-3.5 h-3.5" />
+                      <span>ফোন থেকে ক্লিপ আপলোড (.mp4, সর্বোচ্চ 20MB)</span>
+                      <input
+                        type="file"
+                        accept="video/*"
+                        className="hidden"
+                        onChange={(e) =>
+                          void handleUploadCustomClip(e.target.files?.[0])
+                        }
+                      />
+                    </label>
+                    {clipMsg && (
+                      <p className="text-[11px] text-purple-200">{clipMsg}</p>
+                    )}
+                  </div>
+
+                  {/* ৩. তৈরি হওয়া ভিডিও লিস্ট + ডাউনলোড + ডিলিট */}
                   {videos.map((v) => (
                     <div
                       key={v.id}
                       className="rounded-xl bg-slate-950/95 border border-emerald-500/40 p-3 space-y-2"
                     >
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold text-emerald-300">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-emerald-300 truncate">
                           🎬 {v.topic}
                         </span>
-                        <span className="text-[10px] text-slate-500">
+                        <span className="text-[10px] text-slate-500 shrink-0">
                           {v.createdAt}
                         </span>
                       </div>
@@ -1024,19 +1124,31 @@ export default function App() {
                         playsInline
                         preload="metadata"
                         src={v.mp4Url}
-                        className="w-full max-h-60 rounded-lg bg-black"
+                        className="w-full max-h-56 rounded-lg bg-black"
                       />
-                      <button
-                        onClick={() => handleDownloadVideo(v.mp4Url)}
-                        className="w-full flex items-center justify-center gap-2 rounded-lg bg-emerald-500/20 border border-emerald-400/60 py-2 text-emerald-200 font-semibold"
-                      >
-                        <Download className="w-4 h-4" />
-                        <span>MP4 ভিডিও ডাউনলোড করুন</span>
-                      </button>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleDownloadVideo(v.mp4Url)}
+                          className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/60 py-2 text-emerald-200 font-semibold"
+                        >
+                          <Download className="w-4 h-4" />
+                          <span>ডাউনলোড MP4</span>
+                        </button>
+                        <button
+                          onClick={() => void handleDeleteVideo(v.id)}
+                          disabled={deletingVideoId === v.id}
+                          className="px-3 flex items-center justify-center gap-1 rounded-lg bg-rose-500/15 border border-rose-500/50 py-2 text-rose-300 font-semibold"
+                          title="অ্যাপ ও GitHub থেকে ডিলিট করুন"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                          <span>
+                            {deletingVideoId === v.id ? "..." : "ডিলিট"}
+                          </span>
+                        </button>
+                      </div>
                     </div>
                   ))}
 
-                  {/* রিসার্চ ও কোড স্ক্যান রিপোর্ট */}
                   {researchItems.map((r, i) => (
                     <div
                       key={i}
