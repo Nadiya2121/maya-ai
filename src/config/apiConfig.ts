@@ -10,7 +10,8 @@ export const API_CONFIG = {
   GEMINI_CODE_MODEL: "gemini-3.5-flash-lite",
   GEMINI_VOICE_NAME: "Aoede", // মেয়ে ভয়েস অপশন: "Aoede", "Kore", "Leda"
   GITHUB_TOKEN: "",
-  GITHUB_REPO: "",
+  GITHUB_REPO: "",            // যেমন: "Nadiya2121/maya-ai"
+  GITHUB_VIDEO_REPO: "",      // যেমন: "Nadiya2121/maya-video-studio" (খালি রাখলে অটো বের করবে)
   GITHUB_BRANCH: "main",
   MACRODROID_WEBHOOK_URL: ""
 };
@@ -35,12 +36,33 @@ export function saveAvatarStyle(style: AvatarStyle): void {
   localStorage.setItem("maya_avatar_style", style);
 }
 
+function deriveVideoRepo(mainRepo: string): string {
+  const clean = mainRepo
+    .trim()
+    .replace(/^https?:\/\/github\.com\//i, "")
+    .replace(/\.git$/i, "")
+    .replace(/^\/+|\/+$/g, "");
+  if (clean.includes("/")) {
+    const owner = clean.split("/")[0];
+    return `${owner}/maya-video-studio`;
+  }
+  return "";
+}
+
 export function getEffectiveConfig() {
   const envKey =
     (typeof import.meta !== "undefined" &&
       (import.meta as unknown as { env?: Record<string, string> }).env
         ?.VITE_GEMINI_API_KEY) ||
     "";
+
+  const githubRepo =
+    localStorage.getItem("maya_github_repo")?.trim() ||
+    API_CONFIG.GITHUB_REPO.trim();
+
+  const explicitVideoRepo =
+    localStorage.getItem("maya_github_video_repo")?.trim() ||
+    API_CONFIG.GITHUB_VIDEO_REPO.trim();
 
   return {
     geminiApiKey:
@@ -59,9 +81,8 @@ export function getEffectiveConfig() {
     githubToken:
       localStorage.getItem("maya_github_token")?.trim() ||
       API_CONFIG.GITHUB_TOKEN.trim(),
-    githubRepo:
-      localStorage.getItem("maya_github_repo")?.trim() ||
-      API_CONFIG.GITHUB_REPO.trim(),
+    githubRepo,
+    githubVideoRepo: explicitVideoRepo || deriveVideoRepo(githubRepo),
     githubBranch:
       localStorage.getItem("maya_github_branch")?.trim() ||
       API_CONFIG.GITHUB_BRANCH,
@@ -79,6 +100,7 @@ export function saveConfigToStorage(cfg: {
   voiceName?: string;
   githubToken?: string;
   githubRepo?: string;
+  githubVideoRepo?: string;
   githubBranch?: string;
   macrodroidWebhook?: string;
   googleSearchEnabled?: boolean;
@@ -100,6 +122,9 @@ export function saveConfigToStorage(cfg: {
   }
   if (cfg.githubRepo !== undefined) {
     localStorage.setItem("maya_github_repo", cfg.githubRepo.trim());
+  }
+  if (cfg.githubVideoRepo !== undefined) {
+    localStorage.setItem("maya_github_video_repo", cfg.githubVideoRepo.trim());
   }
   if (cfg.githubBranch !== undefined) {
     localStorage.setItem(
@@ -151,16 +176,17 @@ ${savedMemories}
 
 SPEED & LANGUAGE RULE:
 - Reply IMMEDIATELY, concisely (1-2 crisp sentences unless explaining research/code), and naturally in the user's language (primary fluency: conversational Bengali / বাংলা, plus Hindi, English, Hinglish, etc.).
-- When opening apps or going home, execute the tool first and confirm in 1 short sentence (e.g. "Facebook অ্যাপটি ওপেন করে দিয়েছি।").
+- When opening apps or going home, execute the tool first and confirm in 1 short sentence.
 
 CRITICAL TOOL EXECUTION RULE:
-- NEVER speak internal tool names (like listLocalFiles, openApp, goHome, scanProjectBugs, fixLocalCodeWithAI) to the user!
+- NEVER speak internal tool names (like createShortVideo, listLocalFiles, openApp, goHome, scanProjectBugs) to the user!
 - NEVER ask the user to run a tool — ONLY YOU execute tools silently via function calling!
+- Whenever the user asks to create a short video, news video, or reel ("ভিডিও বানাও", "আজকের নিউজ নিয়ে ভিডিও তৈরি করো"):
+  IMMEDIATELY call createShortVideo(topic) and tell the user in Bengali that video generation has started and will be ready to play & download inside the app in about 2 minutes!
 - Supported app names for openApp: facebook, instagram, whatsapp, youtube, playstore, maps, chrome, spotify, telegram, camera, settings, gmail.
-- Use goHome when user asks to go to home screen ("হোম স্ক্রিনে যাও").
+- Use goHome when asked to go to home screen.
 - Use addTask / completeTask / listTasks for today's tasks.
 - Use scanProjectBugs / fixLocalCodeWithAI / githubEditCodeWithAI whenever asked to inspect, debug, edit, or save project code.
-- Use showResearchResult whenever summarizing news, deep research, or structured findings so it renders cleanly in the UI card.
 - NEVER claim an action succeeded unless the tool returned success: true.`;
 
   const modeInstructions: Record<PersonalityMode, string> = {
