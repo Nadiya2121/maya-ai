@@ -1,5 +1,5 @@
 // ============================================================================
-// Pro Low-Latency Web Audio Engine (16kHz PCM Mic In + 24kHz PCM Queue Out)
+// Pro Ultra-Low-Latency Web Audio Engine (16kHz PCM Mic In + 24kHz PCM Queue Out)
 // ============================================================================
 
 export class AudioEngine {
@@ -107,7 +107,7 @@ export class AudioEngine {
 
     const now = ctx.currentTime;
     if (this.nextPlayTime < now) {
-      this.nextPlayTime = now + 0.012;
+      this.nextPlayTime = now + 0.01;
     }
 
     const src = ctx.createBufferSource();
@@ -224,7 +224,7 @@ export class AudioEngine {
           constructor() {
             super();
             this.buffer = [];
-            this.chunkSize = 1024;
+            this.chunkSize = 512;
           }
           process(inputs) {
             const input = inputs[0];
@@ -260,7 +260,7 @@ export class AudioEngine {
       this.micSource.connect(this.workletNode);
       this.workletNode.connect(this.inputCtx.destination);
     } catch {
-      this.scriptProcessor = this.inputCtx.createScriptProcessor(1024, 1, 1);
+      this.scriptProcessor = this.inputCtx.createScriptProcessor(512, 1, 1);
       this.scriptProcessor.onaudioprocess = (e) => {
         const input = e.inputBuffer.getChannelData(0);
         handleFloatAudio(new Float32Array(input));
