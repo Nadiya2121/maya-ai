@@ -1,10 +1,13 @@
 import { getEffectiveConfig } from "../config/apiConfig";
 
+export type MediaMode = "auto" | "photo" | "video" | "movie" | "custom";
+
 export interface GeneratedVideoItem {
   id: string;
   topic: string;
   mp4Url: string;
   createdAt: string;
+  mediaMode?: MediaMode;
 }
 
 export interface VideoJobUpdate {
@@ -12,6 +15,12 @@ export interface VideoJobUpdate {
   topic: string;
   message: string;
   mp4Url?: string;
+}
+
+export interface CustomClipInfo {
+  name: string;
+  sha: string;
+  size: number;
 }
 
 const VIDEO_HISTORY_KEY = "maya_generated_videos_v1";
@@ -22,6 +31,16 @@ function normalizeRepo(raw: string): string {
     .replace(/^https?:\/\/github\.com\//i, "")
     .replace(/\.git$/i, "")
     .replace(/^\/+|\/+$/g, "");
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const parts: string[] = [];
+  const chunkSize = 0x4000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    parts.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+  }
+  return btoa(parts.join(""));
 }
 
 export function getSavedVideos(): GeneratedVideoItem[] {
@@ -37,7 +56,7 @@ export function getSavedVideos(): GeneratedVideoItem[] {
 
 function saveVideoItem(item: GeneratedVideoItem): GeneratedVideoItem[] {
   const current = getSavedVideos().filter((v) => v.id !== item.id);
-  const next = [item, ...current].slice(0, 8);
+  const next = [item, ...current].slice(0, 10);
   localStorage.setItem(VIDEO_HISTORY_KEY, JSON.stringify(next));
   return next;
 }
@@ -59,8 +78,156 @@ async function ghJson(url: string, token: string, init?: RequestInit) {
   return { ok: res.ok, status: res.status, data };
 }
 
+export async function deleteGeneratedVideo(
+  videoId: string
+): Promise<{ videos: GeneratedVideoItem[]; githubDeleted: boolean }> {
+  const next = getSavedVideos().filter((v) => v.id !== videoId);
+  localStorage.setItem(VIDEO_HISTORY_KEY, JSON.stringify(next));
+
+  const cfg = getEffectiveConfig();
+  const token = cfg.githubToken;
+  const videoRepo = normalizeRepo(cfg.githubVideoRepo);
+  let githubDeleted = false;
+
+  if (token && videoRepo && videoId) {
+    try {
+      const tag = `video-${videoId}`;
+      const rel = await ghJson(
+        `https://api.github.com/repos/${videoRepo}/releases/tags/${tag}`,
+        token
+      );
+      if (rel.ok && rel.data?.id) {
+        await ghJson(
+          `https://api.github.com/repos/${videoRepo}/releases/${rel.data.id}`,
+          token,
+          { method: "DELETE" }
+        );
+      }
+      await ghJson(
+        `https://api.github.com/repos/${videoRepo}/git/refs/tags/${tag}`,
+        token,
+        { method: "DELETE" }
+      );
+      githubDeleted = true;
+    } catch {}
+  }
+
+  return { videos: next, githubDeleted };
+}
+
+export async function listCustomClipsInStudio(): Promise<CustomClipInfo[]> {
+  const cfg = getEffectiveConfig();
+  const token = cfg.githubToken;
+  const videoRepo = normalizeRepo(cfg.githubVideoRepo);
+  if (!token || !videoRepo) return [];
+
+  try {
+    const res = await ghJson(
+      `https://api.github.com/repos/${videoRepo}/contents/custom_clips`,
+      token
+    );
+    if (!res.ok || !Array.isArray(res.data)) return [];
+    return res.data
+      .filter((f: any) => f.type === "file")
+      .map((f: any) => ({ name: f.name, sha: f.sha, size: f.size || 0 }));
+  } catch {
+    return [];
+  }
+}
+
+export async function uploadCustomClipToStudio(
+  file: File
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const cfg = getEffectiveConfig();
+  const token = cfg.githubToken;
+  const videoRepo = normalizeRepo(cfg.githubVideoRepo);
+
+  if (!token || !videoRepo) {
+    return {
+      success: false,
+      error: "SETTING-এ GitHub Token এবং Video Studio Repo বসানো নেই।"
+    };
+  }
+  if (file.size > 20 * 1024 * 1024) {
+    return {
+      success: false,
+      error: "ক্লিপটি ২০ মেগাবাইটের (20MB) ছোট হতে হবে।"
+    };
+  }
+
+  try {
+    const buf = await file.arrayBuffer();
+    const b64 = arrayBufferToBase64(buf);
+    const extMatch = /\.(mp4|mov|webm|mkv)$/i.exec(file.name);
+    const ext = extMatch ? extMatch[1].toLowerCase() : "mp4";
+    const fileName = `clip_${Date.now()}.${ext}`;
+
+    const putRes = await ghJson(
+      `https://api.github.com/repos/${videoRepo}/contents/custom_clips/${fileName}`,
+      token,
+      {
+        method: "PUT",
+        body: JSON.stringify({
+          message: `Upload custom clip ${fileName}`,
+          content: b64
+        })
+      }
+    );
+
+    if (!putRes.ok) {
+      return {
+        success: false,
+        error: putRes.data?.message || "ক্লিপ আপলোড করা যায়নি।"
+      };
+    }
+
+    return {
+      success: true,
+      message: `✅ ক্লিপ আপলোড হয়েছে (${fileName})! এখন ভিডিও বানাতে বলুন।`
+    };
+  } catch (err) {
+    return {
+      success: false,
+      error: err instanceof Error ? err.message : String(err)
+    };
+  }
+}
+
+export async function clearCustomClipsInStudio(): Promise<{
+  success: boolean;
+  message: string;
+}> {
+  const cfg = getEffectiveConfig();
+  const token = cfg.githubToken;
+  const videoRepo = normalizeRepo(cfg.githubVideoRepo);
+  if (!token || !videoRepo) {
+    return { success: false, message: "GitHub সেটিংস পাওয়া যায়নি।" };
+  }
+
+  const clips = await listCustomClipsInStudio();
+  if (clips.length === 0) {
+    return { success: true, message: "কোনো কাস্টম ক্লিপ নেই।" };
+  }
+
+  for (const clip of clips) {
+    await ghJson(
+      `https://api.github.com/repos/${videoRepo}/contents/custom_clips/${clip.name}`,
+      token,
+      {
+        method: "DELETE",
+        body: JSON.stringify({
+          message: `Remove custom clip ${clip.name}`,
+          sha: clip.sha
+        })
+      }
+    );
+  }
+  return { success: true, message: `🧹 ${clips.length}টি কাস্টম ক্লিপ মুছে ফেলা হয়েছে।` };
+}
+
 export async function triggerAndWatchShortVideo(
   topic: string,
+  mediaMode: MediaMode,
   onUpdate: (u: VideoJobUpdate) => void
 ): Promise<{ success: boolean; message?: string; error?: string }> {
   const cfg = getEffectiveConfig();
@@ -70,15 +237,13 @@ export async function triggerAndWatchShortVideo(
   if (!token) {
     return {
       success: false,
-      error:
-        "ভিডিও বানাতে SETTING-এ গিয়ে একবার GitHub Token সেভ করতে হবে।"
+      error: "ভিডিও বানাতে SETTING-এ গিয়ে একবার GitHub Token সেভ করতে হবে।"
     };
   }
   if (!videoRepo) {
     return {
       success: false,
-      error:
-        "SETTING-এ GitHub Repo (যেমন Nadiya2121/maya-video-studio) বসানো নেই।"
+      error: "SETTING-এ Video Studio Repo (যেমন Nadiya2121/maya-video-studio) বসানো নেই।"
     };
   }
 
@@ -86,24 +251,21 @@ export async function triggerAndWatchShortVideo(
   onUpdate({
     status: "starting",
     topic: cleanTopic,
-    message: `🎬 "${cleanTopic}" নিয়ে ভিডিওর অর্ডার পাঠানো হচ্ছে...`
+    message: `🎬 "${cleanTopic}" (${mediaMode}) নিয়ে ভিডিওর অর্ডার পাঠানো হচ্ছে...`
   });
 
-  // ১. রিপোর সঠিক ব্রাঞ্চ (main/master) চেক করা
   const repoInfo = await ghJson(
     `https://api.github.com/repos/${videoRepo}`,
     token
   );
   if (!repoInfo.ok) {
     const errMsg =
-      repoInfo.data?.message ||
-      `GitHub রিপো '${videoRepo}' পাওয়া যায়নি।`;
+      repoInfo.data?.message || `GitHub রিপো '${videoRepo}' পাওয়া যায়নি।`;
     onUpdate({ status: "error", topic: cleanTopic, message: "⚠️ " + errMsg });
     return { success: false, error: errMsg };
   }
   const branch = repoInfo.data?.default_branch || "main";
 
-  // ২. make-video.yml ওয়ার্কফ্লো চালু করা
   const startedAt = Date.now();
   const dispatch = await ghJson(
     `https://api.github.com/repos/${videoRepo}/actions/workflows/make-video.yml/dispatches`,
@@ -112,7 +274,10 @@ export async function triggerAndWatchShortVideo(
       method: "POST",
       body: JSON.stringify({
         ref: branch,
-        inputs: { topic: cleanTopic }
+        inputs: {
+          topic: cleanTopic,
+          media_mode: mediaMode || "auto"
+        }
       })
     }
   );
@@ -120,7 +285,7 @@ export async function triggerAndWatchShortVideo(
   if (!dispatch.ok) {
     const errMsg =
       dispatch.data?.message ||
-      "ভিডিও ওয়ার্কফ্লো চালু করা যায়নি (টোকেনে repo ও workflow পারমিশন আছে কিনা দেখুন)।";
+      "ভিডিও ওয়ার্কফ্লো চালু করা যায়নি (টোকেনে repo ও workflow পারমিশন দেখুন)।";
     onUpdate({ status: "error", topic: cleanTopic, message: "⚠️ " + errMsg });
     return { success: false, error: errMsg };
   }
@@ -131,12 +296,11 @@ export async function triggerAndWatchShortVideo(
     message: "🎬 ভিডিও তৈরি শুরু হয়েছে (প্রায় ১.৫–২ মিনিট লাগবে)..."
   });
 
-  // ৩. ব্যাকগ্রাউন্ডে পোলিং শুরু (অ্যাপ ব্লক না করেই চলবে)
-  void pollVideoRun(videoRepo, token, cleanTopic, startedAt, onUpdate);
+  void pollVideoRun(videoRepo, token, cleanTopic, mediaMode, startedAt, onUpdate);
 
   return {
     success: true,
-    message: `"${cleanTopic}" নিয়ে ভিডিও তৈরি শুরু হয়েছে! প্রায় ২ মিনিটের মধ্যে রেডি হলেই অ্যাপের স্ক্রিনে চলে আসবে।`
+    message: `"${cleanTopic}" নিয়ে ভিডিও তৈরি শুরু হয়েছে! প্রায় ২ মিনিটেই রেডি হয়ে যাবে।`
   };
 }
 
@@ -144,12 +308,12 @@ async function pollVideoRun(
   videoRepo: string,
   token: string,
   topic: string,
+  mediaMode: MediaMode,
   startedAt: number,
   onUpdate: (u: VideoJobUpdate) => void
 ) {
   let targetRunId: number | null = null;
 
-  // সর্বোচ্চ ~৫ মিনিট (৩৫ বার x ৯ সেকেন্ড) চেক করবে
   for (let attempt = 0; attempt < 35; attempt++) {
     await new Promise((r) => setTimeout(r, attempt === 0 ? 5000 : 9000));
 
@@ -168,9 +332,7 @@ async function pollVideoRun(
               r.name?.includes("Create Maya Short Video"))
           );
         });
-        if (matched) {
-          targetRunId = matched.id;
-        }
+        if (matched) targetRunId = matched.id;
         continue;
       }
 
@@ -188,6 +350,7 @@ async function pollVideoRun(
             id: String(targetRunId),
             topic,
             mp4Url,
+            mediaMode,
             createdAt: new Date().toLocaleTimeString("bn-BD", {
               hour: "2-digit",
               minute: "2-digit"
@@ -209,9 +372,7 @@ async function pollVideoRun(
           return;
         }
       }
-    } catch {
-      // সাময়িক নেটওয়ার্কে পোলিং চালিয়ে যাবে
-    }
+    } catch {}
   }
 
   onUpdate({
