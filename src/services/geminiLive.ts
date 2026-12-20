@@ -7,6 +7,10 @@ import {
 import { AudioEngine } from "../audio/audioEngine";
 import { executeDeviceTool, listLocalProjectFiles } from "./deviceBridge";
 import { executeDeveloperTool, isDeveloperTool } from "./developerAgent";
+import {
+  triggerAndWatchShortVideo,
+  type VideoJobUpdate
+} from "./videoStudioService";
 
 export interface ResearchResultItem {
   title: string;
@@ -25,153 +29,29 @@ export interface LiveSessionCallbacks {
   onTurnComplete?: () => void;
   onTasksChanged?: () => void;
   onResearchResult?: (item: ResearchResultItem) => void;
+  onVideoUpdate?: (update: VideoJobUpdate) => void;
 }
 
 const TOOL_DECLARATIONS = [
   {
-    name: "goHome",
+    name: "createShortVideo",
     description:
-      "Takes the Android phone back to the Home Screen / launcher immediately.",
-    parameters: { type: Type.OBJECT, properties: {} }
-  },
-  {
-    name: "addTask",
-    description: "Adds a new task to the user's Today Tasks list.",
+      "Creates a vertical 9:16 Bengali short news/fact MP4 video with real photos or AI images and Bengali female voiceover, ready to download inside the app.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        title: { type: Type.STRING, description: "Short task description" }
-      },
-      required: ["title"]
-    }
-  },
-  {
-    name: "completeTask",
-    description: "Marks a task as completed/done in Today Tasks.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: { type: Type.STRING, description: "Task title or keyword" }
-      },
-      required: ["query"]
-    }
-  },
-  {
-    name: "listTasks",
-    description: "Lists all open pending tasks for today.",
-    parameters: { type: Type.OBJECT, properties: {} }
-  },
-  {
-    name: "showResearchResult",
-    description:
-      "Displays structured news, deep research, or code summary inside the on-screen Research Results card.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        title: { type: Type.STRING, description: "Headline or title" },
-        content: {
+        topic: {
           type: Type.STRING,
-          description: "Formatted bullet points, news highlights, or summary"
+          description: "The news topic, story, or subject for the short video"
         }
       },
-      required: ["title", "content"]
+      required: ["topic"]
     }
-  },
-  {
-    name: "listLocalFiles",
-    description:
-      "Lists all code files inside the user's selected local project folder on the phone.",
-    parameters: { type: Type.OBJECT, properties: {} }
-  },
-  {
-    name: "readLocalFile",
-    description:
-      "Reads the source code of a file inside the selected local project folder.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filePath: { type: Type.STRING, description: "Relative file path" }
-      },
-      required: ["filePath"]
-    }
-  },
-  {
-    name: "writeLocalFile",
-    description:
-      "Directly creates or overwrites a file in the selected local project folder.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filePath: { type: Type.STRING, description: "Relative file path" },
-        content: { type: Type.STRING, description: "Full file content" }
-      },
-      required: ["filePath", "content"]
-    }
-  },
-  {
-    name: "fixLocalCodeWithAI",
-    description:
-      "Reads a local project file, fixes bugs or writes/designs code via AI code engineer, and saves the file directly to disk.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filePath: { type: Type.STRING, description: "Relative file path" },
-        instruction: { type: Type.STRING, description: "Fix or feature request" }
-      },
-      required: ["filePath", "instruction"]
-    }
-  },
-  {
-    name: "githubListFiles",
-    description: "Lists files inside the configured GitHub repository.",
-    parameters: { type: Type.OBJECT, properties: {} }
-  },
-  {
-    name: "githubReadFile",
-    description: "Reads a file's code directly from the GitHub repository.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filePath: { type: Type.STRING, description: "Path in GitHub repo" }
-      },
-      required: ["filePath"]
-    }
-  },
-  {
-    name: "githubEditCodeWithAI",
-    description:
-      "Reads a file from GitHub, fixes bugs or writes code via AI code engineer, and commits/saves it directly to GitHub.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        filePath: { type: Type.STRING, description: "Path in GitHub repo" },
-        instruction: { type: Type.STRING, description: "What to fix or add" },
-        commitMessage: { type: Type.STRING, description: "Optional commit note" }
-      },
-      required: ["filePath", "instruction"]
-    }
-  },
-  {
-    name: "scanProjectBugs",
-    description:
-      "Scans the project files (local folder or GitHub) to find bugs or problems and summarizes them.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        source: { type: Type.STRING, description: "'local', 'github', or 'auto'" },
-        focus: { type: Type.STRING, description: "Optional file or topic focus" }
-      }
-    }
-  },
-  {
-    name: "openWhatsApp",
-    description: "Opens WhatsApp on the user's phone.",
-    parameters: { type: Type.OBJECT, properties: {} }
   },
   {
     name: "openApp",
     description:
-      "Opens an allowed app: facebook, instagram, whatsapp, youtube, playstore, maps, chrome, spotify, telegram, camera, settings, or gmail.",
+      "Opens an app: facebook, instagram, whatsapp, youtube, playstore, maps, chrome, spotify, telegram, camera, settings, gmail.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -181,182 +61,227 @@ const TOOL_DECLARATIONS = [
     }
   },
   {
-    name: "openUrl",
-    description: "Opens a safe https website URL.",
+    name: "goHome",
+    description: "Goes back to Android Home Screen.",
+    parameters: { type: Type.OBJECT, properties: {} }
+  },
+  {
+    name: "openSpecificSetting",
+    description:
+      "Opens Android setting: wifi, bluetooth, display, battery, location, sound, apps, security, developer.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        url: { type: Type.STRING, description: "Valid http/https URL" }
+        settingName: { type: Type.STRING }
       },
+      required: ["settingName"]
+    }
+  },
+  {
+    name: "openUrl",
+    description: "Opens a website URL.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: { url: { type: Type.STRING } },
       required: ["url"]
     }
   },
   {
-    name: "makeCall",
-    description: "Calls or opens dialer for a spoken phone number.",
+    name: "searchYouTube",
+    description: "Searches YouTube for a video or song.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        phoneNumber: { type: Type.STRING, description: "Phone number digits" }
-      },
-      required: ["phoneNumber"]
+      properties: { query: { type: Type.STRING } },
+      required: ["query"]
+    }
+  },
+  {
+    name: "navigateMaps",
+    description: "Opens Google Maps directions to a place.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: { destination: { type: Type.STRING } },
+      required: ["destination"]
     }
   },
   {
     name: "callContact",
-    description:
-      "Searches device contacts by name and initiates a call if one exact contact matches.",
+    description: "Calls a contact by name or phone number.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        contactName: { type: Type.STRING, description: "Contact name" }
-      },
+      properties: { contactName: { type: Type.STRING } },
       required: ["contactName"]
     }
   },
   {
+    name: "makeCall",
+    description: "Calls a specific numeric phone number.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: { phoneNumber: { type: Type.STRING } },
+      required: ["phoneNumber"]
+    }
+  },
+  {
     name: "sendWhatsAppMessage",
-    description:
-      "Prepares and opens WhatsApp with a message for a contact name or phone number.",
+    description: "Opens WhatsApp with a message for a contact or phone.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        contactOrPhone: { type: Type.STRING, description: "Contact or phone" },
-        message: { type: Type.STRING, description: "Message text" }
+        contactOrPhone: { type: Type.STRING },
+        message: { type: Type.STRING }
       },
       required: ["contactOrPhone", "message"]
     }
   },
   {
     name: "sendSMS",
-    description: "Prepares an SMS text message to a contact or phone number.",
+    description: "Prepares an SMS message.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        contactOrPhone: { type: Type.STRING, description: "Contact or phone" },
-        message: { type: Type.STRING, description: "SMS text" }
+        contactOrPhone: { type: Type.STRING },
+        message: { type: Type.STRING }
       },
       required: ["contactOrPhone", "message"]
     }
   },
   {
     name: "sendEmail",
-    description: "Writes and opens an email composer.",
+    description: "Opens email composer with subject and body.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        toEmail: { type: Type.STRING, description: "Recipient email" },
-        subject: { type: Type.STRING, description: "Subject" },
-        body: { type: Type.STRING, description: "Body" }
+        toEmail: { type: Type.STRING },
+        subject: { type: Type.STRING },
+        body: { type: Type.STRING }
       },
       required: ["subject", "body"]
     }
   },
   {
     name: "sendVoiceMessage",
-    description:
-      "Opens the native voice-note recorder so the user can record and share an audio clip to WhatsApp or Telegram.",
+    description: "Records an audio voice clip and shares to WhatsApp/Telegram.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        targetApp: { type: Type.STRING, description: "whatsapp or telegram" }
-      }
+      properties: { targetApp: { type: Type.STRING } }
     }
   },
   {
     name: "toggleFlashlight",
-    description: "Turns the phone flashlight/torch on or off.",
+    description: "Turns phone torch on or off.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        enable: { type: Type.BOOLEAN, description: "true for on, false for off" }
-      },
+      properties: { enable: { type: Type.BOOLEAN } },
       required: ["enable"]
     }
   },
   {
     name: "setAlarm",
-    description: "Sets an alarm on the Android phone.",
+    description: "Sets a phone alarm.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        hour: { type: Type.NUMBER, description: "Hour 0-23" },
-        minute: { type: Type.NUMBER, description: "Minute 0-59" },
-        label: { type: Type.STRING, description: "Optional label" }
+        hour: { type: Type.NUMBER },
+        minute: { type: Type.NUMBER },
+        label: { type: Type.STRING }
       },
       required: ["hour", "minute"]
     }
   },
   {
-    name: "toggleFloatingBubble",
-    description: "Shows or hides the floating Maya HUD overlay.",
+    name: "addTask",
+    description: "Adds a task to Today Tasks.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        enable: { type: Type.BOOLEAN, description: "true to show, false to hide" }
-      },
-      required: ["enable"]
+      properties: { title: { type: Type.STRING } },
+      required: ["title"]
     }
   },
   {
-    name: "copyToClipboard",
-    description: "Copies text or fixed code to the phone clipboard.",
+    name: "completeTask",
+    description: "Marks a task done.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        text: { type: Type.STRING, description: "Text to copy" }
-      },
-      required: ["text"]
-    }
-  },
-  {
-    name: "readClipboard",
-    description: "Reads text currently copied to the phone clipboard.",
-    parameters: { type: Type.OBJECT, properties: {} }
-  },
-  {
-    name: "openSpecificSetting",
-    description:
-      "Opens a specific Android settings page: wifi, bluetooth, display, battery, location, sound, apps, security, developer, network.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        settingName: { type: Type.STRING, description: "Setting section name" }
-      },
-      required: ["settingName"]
-    }
-  },
-  {
-    name: "searchYouTube",
-    description: "Opens YouTube and searches for a video or song.",
-    parameters: {
-      type: Type.OBJECT,
-      properties: {
-        query: { type: Type.STRING, description: "Search query" }
-      },
+      properties: { query: { type: Type.STRING } },
       required: ["query"]
     }
   },
   {
-    name: "navigateMaps",
-    description: "Opens Google Maps navigation to a destination.",
+    name: "saveMemory",
+    description: "Saves an important personal fact about the user.",
     parameters: {
       type: Type.OBJECT,
-      properties: {
-        destination: { type: Type.STRING, description: "Destination place" }
-      },
-      required: ["destination"]
+      properties: { fact: { type: Type.STRING } },
+      required: ["fact"]
     }
   },
   {
-    name: "saveMemory",
-    description: "Saves an important personal fact or preference about the user.",
+    name: "showResearchResult",
+    description: "Shows formatted news, research, or summary in the UI card.",
     parameters: {
       type: Type.OBJECT,
       properties: {
-        fact: { type: Type.STRING, description: "Concise fact to remember" }
+        title: { type: Type.STRING },
+        content: { type: Type.STRING }
       },
-      required: ["fact"]
+      required: ["title", "content"]
+    }
+  },
+  {
+    name: "scanProjectBugs",
+    description:
+      "Scans local folder or GitHub project files to find bugs or inspect code.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        source: { type: Type.STRING },
+        focus: { type: Type.STRING }
+      }
+    }
+  },
+  {
+    name: "readLocalFile",
+    description: "Reads a file in the local project folder.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: { filePath: { type: Type.STRING } },
+      required: ["filePath"]
+    }
+  },
+  {
+    name: "fixLocalCodeWithAI",
+    description:
+      "Creates, edits, or fixes a file in the local project folder and saves it to disk.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: { type: Type.STRING },
+        instruction: { type: Type.STRING }
+      },
+      required: ["filePath", "instruction"]
+    }
+  },
+  {
+    name: "githubEditCodeWithAI",
+    description: "Edits/fixes a file in GitHub and commits/saves it directly.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        filePath: { type: Type.STRING },
+        instruction: { type: Type.STRING },
+        commitMessage: { type: Type.STRING }
+      },
+      required: ["filePath", "instruction"]
+    }
+  },
+  {
+    name: "copyToClipboard",
+    description: "Copies text/code to clipboard.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: { text: { type: Type.STRING } },
+      required: ["text"]
     }
   }
 ];
@@ -366,6 +291,7 @@ export class GeminiLiveService {
   private isConnecting = false;
   private audioEngine: AudioEngine;
   private callbacks: LiveSessionCallbacks;
+  private receivedAnyServerMsg = false;
 
   constructor(audioEngine: AudioEngine, callbacks: LiveSessionCallbacks) {
     this.audioEngine = audioEngine;
@@ -386,7 +312,20 @@ export class GeminiLiveService {
       );
     }
 
+    const disableZeroThink =
+      localStorage.getItem("maya_disable_zero_think") === "true";
+
+    await this.openLiveSession(mode, !disableZeroThink);
+  }
+
+  private async openLiveSession(
+    mode: PersonalityMode,
+    useZeroThinking: boolean
+  ): Promise<void> {
+    const cfg = getEffectiveConfig();
     this.isConnecting = true;
+    this.receivedAnyServerMsg = false;
+
     try {
       const contextLines: string[] = [];
       try {
@@ -394,34 +333,21 @@ export class GeminiLiveService {
         if (localInfo.success) {
           const files = localInfo.files || [];
           contextLines.push(
-            `Local Folder Connected: "${localInfo.folderName || "Project"}" (${files.length} files).`
+            `Folder: "${localInfo.folderName || "Project"}" (${files.length} files: ${
+              files.length > 0 ? files.slice(0, 30).join(", ") : "empty"
+            })`
           );
-          contextLines.push(
-            files.length > 0
-              ? `Local Files: ${files.slice(0, 60).join(", ")}`
-              : `Local Files: (Folder is currently empty — ready to create new files!)`
-          );
-        } else {
-          contextLines.push("Local Folder: Not selected yet.");
         }
-      } catch {
-        contextLines.push("Local Folder: Not loaded.");
-      }
+      } catch {}
 
-      if (cfg.githubRepo && cfg.githubToken) {
-        contextLines.push(
-          `GitHub Repo Connected: ${cfg.githubRepo} (branch: ${cfg.githubBranch})`
-        );
-      } else if (cfg.githubRepo) {
-        contextLines.push(
-          `Public GitHub Repo (Read-Only): ${cfg.githubRepo}`
-        );
-      } else {
-        contextLines.push("GitHub Repo: Not configured.");
+      if (cfg.githubRepo) {
+        contextLines.push(`GitHub: ${cfg.githubRepo} (${cfg.githubBranch})`);
+      }
+      if (cfg.githubVideoRepo && cfg.githubToken) {
+        contextLines.push(`Video Studio Ready: ${cfg.githubVideoRepo}`);
       }
 
       const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
-
       const tools: Array<Record<string, unknown>> = [
         { functionDeclarations: TOOL_DECLARATIONS }
       ];
@@ -429,38 +355,46 @@ export class GeminiLiveService {
         tools.push({ googleSearch: {} });
       }
 
+      const liveConfig: Record<string, unknown> = {
+        responseModalities: [Modality.AUDIO],
+        inputAudioTranscription: {},
+        outputAudioTranscription: {},
+        realtimeInputConfig: {
+          automaticActivityDetection: {
+            startOfSpeechSensitivity: "START_SENSITIVITY_HIGH",
+            endOfSpeechSensitivity: "END_SENSITIVITY_HIGH",
+            silenceDurationMs: 250
+          }
+        },
+        speechConfig: {
+          voiceConfig: {
+            prebuiltVoiceConfig: {
+              voiceName: cfg.voiceName || "Aoede"
+            }
+          }
+        },
+        systemInstruction: {
+          parts: [
+            { text: getMayaSystemInstruction(mode, contextLines.join("\n")) }
+          ]
+        },
+        tools
+      };
+
+      if (useZeroThinking) {
+        liveConfig.thinkingConfig = { thinkingBudget: 0 };
+      }
+
       const session = await ai.live.connect({
         model: cfg.geminiLiveModel,
-        config: {
-          responseModalities: [Modality.AUDIO],
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-          realtimeInputConfig: {
-            automaticActivityDetection: {
-              endOfSpeechSensitivity: "END_SENSITIVITY_HIGH" as never,
-              silenceDurationMs: 360
-            }
-          },
-          speechConfig: {
-            voiceConfig: {
-              prebuiltVoiceConfig: {
-                voiceName: cfg.voiceName || "Aoede"
-              }
-            }
-          },
-          systemInstruction: {
-            parts: [
-              { text: getMayaSystemInstruction(mode, contextLines.join("\n")) }
-            ]
-          },
-          tools
-        },
+        config: liveConfig as never,
         callbacks: {
           onopen: () => {
             this.isConnecting = false;
             this.callbacks.onConnected();
           },
           onmessage: (msg) => {
+            this.receivedAnyServerMsg = true;
             void this.handleServerMessage(msg);
           },
           onerror: (err) => {
@@ -476,6 +410,12 @@ export class GeminiLiveService {
             this.session = null;
             this.isConnecting = false;
             this.audioEngine.clearPlaybackQueue();
+
+            if (useZeroThinking && !this.receivedAnyServerMsg) {
+              localStorage.setItem("maya_disable_zero_think", "true");
+              void this.openLiveSession(mode, false);
+              return;
+            }
             this.callbacks.onDisconnected(ev?.reason);
           }
         }
@@ -485,6 +425,11 @@ export class GeminiLiveService {
     } catch (err) {
       this.isConnecting = false;
       this.session = null;
+      if (useZeroThinking) {
+        localStorage.setItem("maya_disable_zero_think", "true");
+        await this.openLiveSession(mode, false);
+        return;
+      }
       throw err;
     }
   }
@@ -520,9 +465,7 @@ export class GeminiLiveService {
         turns: [{ role: "user", parts: [{ text: text.trim() }] }],
         turnComplete: true
       });
-    } catch (err) {
-      console.error("[GeminiLive] Failed sending text message:", err);
-    }
+    } catch {}
   }
 
   public disconnect(): void {
@@ -577,6 +520,22 @@ export class GeminiLiveService {
           this.callbacks.onActionLog(`⚡ ${call.name}`);
           const args = (call.args as Record<string, unknown>) || {};
 
+          if (call.name === "createShortVideo") {
+            const topic = String(args.topic || "আজকের গুরুত্বপূর্ণ খবর");
+            const res = await triggerAndWatchShortVideo(topic, (u) => {
+              this.callbacks.onVideoUpdate?.(u);
+            });
+            this.callbacks.onActionLog(
+              res.success ? `🎬 ${res.message}` : `⚠️ ${res.error}`
+            );
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: { result: res }
+            });
+            continue;
+          }
+
           if (call.name === "showResearchResult") {
             const title = String(args.title || "Research Result");
             const content = String(args.content || "");
@@ -591,7 +550,7 @@ export class GeminiLiveService {
             responses.push({
               id: call.id,
               name: call.name,
-              response: { result: { success: true, message: "Displayed on screen." } }
+              response: { result: { success: true, message: "Displayed." } }
             });
             continue;
           }
