@@ -19,7 +19,8 @@ import {
   Send,
   Film,
   Download,
-  Upload
+  Upload,
+  Languages
 } from "lucide-react";
 import type { PluginListenerHandle } from "@capacitor/core";
 import {
@@ -43,7 +44,8 @@ import {
   stopNativeScreenScan,
   subscribeHudActions,
   subscribeScreenFrames,
-  syncFloatingHudState
+  syncFloatingHudState,
+  type UploadProgressPayload
 } from "./services/deviceBridge";
 import {
   addTask,
@@ -63,9 +65,12 @@ import {
   deleteGeneratedVideo,
   getSavedVideos,
   listCustomClipsInStudio,
+  triggerAndWatchDubbing,
   triggerAndWatchShortVideo,
   uploadCustomClipToStudio,
+  uploadLargeVideoWithProgress,
   type CustomClipInfo,
+  type DubLang,
   type GeneratedVideoItem,
   type MediaMode,
   type VideoJobUpdate
@@ -102,6 +107,12 @@ const MEDIA_MODE_LABELS: Array<{ id: MediaMode; label: string }> = [
   { id: "custom", label: "🎬 কাস্টম" }
 ];
 
+const DUB_LANGS: Array<{ id: DubLang; label: string }> = [
+  { id: "bn", label: "বাংলা" },
+  { id: "hi", label: "হিন্দি" },
+  { id: "en", label: "English" }
+];
+
 type DrawerType =
   | "memory"
   | "chat"
@@ -132,6 +143,11 @@ function captureVideoFrameBase64(
   return dataUrl.split(",")[1] || null;
 }
 
+function formatMb(bytes: number): string {
+  if (!bytes || bytes <= 0) return "0 MB";
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
 export default function App() {
   const [mode, setMode] = useState<PersonalityMode>("professional");
   const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(
@@ -152,6 +168,7 @@ export default function App() {
   const [screenScanActive, setScreenScanActive] = useState(false);
 
   const [activeDrawer, setActiveDrawer] = useState<DrawerType>(null);
+  const [studioTab, setStudioTab] = useState<"create" | "dub">("create");
   const [tasks, setTasks] = useState<TaskItem[]>(() => getTasks());
   const [newTaskText, setNewTaskText] = useState("");
   const [memories, setMemories] = useState<MemoryItem[]>(() => getMemories());
@@ -169,6 +186,16 @@ export default function App() {
   const [customClips, setCustomClips] = useState<CustomClipInfo[]>([]);
   const [clipMsg, setClipMsg] = useState<string>("");
   const [deletingVideoId, setDeletingVideoId] = useState<string | null>(null);
+
+  // ডাবিং স্টেট
+  const [dubDriveUrl, setDubDriveUrl] = useState("");
+  const [dubLang, setDubLang] = useState<DubLang>("bn");
+  const [dubSubtitles, setDubSubtitles] = useState(true);
+  const [dubKeepBg, setDubKeepBg] = useState(true);
+  const [isUploadingLarge, setIsUploadingLarge] = useState(false);
+  const [uploadProgress, setUploadProgress] =
+    useState<UploadProgressPayload | null>(null);
+  const [dubUploadErr, setDubUploadErr] = useState("");
 
   const isSessionActiveRef = useRef(false);
   const isMutedRef = useRef(false);
@@ -547,6 +574,7 @@ export default function App() {
   const openVideoDrawer = () => {
     setVideos(getSavedVideos());
     setClipMsg("");
+    setDubUploadErr("");
     setActiveDrawer("research");
     void listCustomClipsInStudio().then(setCustomClips);
   };
@@ -556,6 +584,60 @@ export default function App() {
     if (!t) return;
     setManualVideoTopic("");
     await triggerAndWatchShortVideo(t, selectedMediaMode, handleVideoJobUpdate);
+  };
+
+  const handleDubFromDriveLink = async () => {
+    const url = dubDriveUrl.trim();
+    if (!url) return;
+    setDubUploadErr("");
+    const res = await triggerAndWatchDubbing(
+      {
+        videoUrl: url,
+        targetLang: dubLang,
+        addSubtitles: dubSubtitles,
+        keepBgAudio: dubKeepBg,
+        title: `ডাবিং (${dubLang.toUpperCase()})`
+      },
+      handleVideoJobUpdate
+    );
+    if (!res.success && res.error) {
+      setDubUploadErr("⚠️ " + res.error);
+    } else {
+      setDubDriveUrl("");
+    }
+  };
+
+  const handlePickAndDubLargeVideo = async () => {
+    setDubUploadErr("");
+    setIsUploadingLarge(true);
+    setUploadProgress({
+      percent: 0,
+      loadedBytes: 0,
+      totalBytes: 0,
+      fileName: "Preparing..."
+    });
+
+    const up = await uploadLargeVideoWithProgress((p) => {
+      setUploadProgress(p);
+    });
+    setIsUploadingLarge(false);
+
+    if (!up.success || !up.assetId) {
+      setDubUploadErr("⚠️ " + (up.error || "আপলোড সম্পন্ন হয়নি।"));
+      return;
+    }
+
+    setUploadProgress(null);
+    await triggerAndWatchDubbing(
+      {
+        assetId: up.assetId,
+        targetLang: dubLang,
+        addSubtitles: dubSubtitles,
+        keepBgAudio: dubKeepBg,
+        title: `${up.fileName || "Video"} (${dubLang.toUpperCase()})`
+      },
+      handleVideoJobUpdate
+    );
   };
 
   const handleDownloadVideo = (mp4Url: string) => {
@@ -834,22 +916,22 @@ export default function App() {
           className="cyber-panel text-left rounded-xl border border-cyan-500/35 px-3 py-2 active:scale-[0.98] transition"
         >
           <div className="flex items-center justify-between text-[9px] font-orbitron text-cyan-300 mb-0.5">
-            <span>VIDEO STUDIO</span>
+            <span>VIDEO &amp; DUB</span>
             <Film className="w-3 h-3" />
           </div>
           <p className="text-[11px] text-slate-300 truncate">
             {videoJob?.status === "building"
-              ? "⏳ ভিডিও তৈরি হচ্ছে..."
+              ? "⏳ কাজ চলছে..."
               : latestVideo?.topic ||
                 latestResearch?.title ||
-                "ভিডিও বানান / ডাউনলোড"}
+                "ভিডিও তৈরি / ডাবিং"}
           </p>
         </button>
       </footer>
 
       {activeDrawer && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3">
-          <div className="w-full max-w-md max-h-[84dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
+          <div className="w-full max-w-md max-h-[85dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 mb-3 border-b border-emerald-500/20">
               <span className="font-orbitron text-xs font-bold tracking-wider text-emerald-300 uppercase">
                 {activeDrawer === "memory" && "🧠 MAYA MEMORY"}
@@ -857,7 +939,7 @@ export default function App() {
                 {activeDrawer === "soul" && "✨ PERSONALITY SOUL"}
                 {activeDrawer === "log" && "📟 SYSTEM LOGS"}
                 {activeDrawer === "tasks" && "✅ TODAY TASKS"}
-                {activeDrawer === "research" && "🎬 VIDEO STUDIO & RESEARCH"}
+                {activeDrawer === "research" && "🎬 VIDEO & DUB STUDIO"}
               </span>
               <button
                 onClick={() => setActiveDrawer(null)}
@@ -1029,83 +1111,226 @@ export default function App() {
 
               {activeDrawer === "research" && (
                 <div className="space-y-3">
-                  {/* ১. নতুন ভিডিও তৈরি + মিডিয়া মোড */}
-                  <div className="rounded-xl bg-slate-950/90 border border-cyan-500/40 p-3 space-y-2">
-                    <div className="text-cyan-300 font-semibold">
-                      🎬 নতুন বাংলা শর্ট ভিডিও বানান
-                    </div>
-
-                    <div className="flex flex-wrap gap-1">
-                      {MEDIA_MODE_LABELS.map((mm) => (
-                        <button
-                          key={mm.id}
-                          onClick={() => setSelectedMediaMode(mm.id)}
-                          className={`px-2 py-1 rounded-full text-[10px] font-semibold border transition ${
-                            selectedMediaMode === mm.id
-                              ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
-                              : "bg-slate-900 border-slate-700 text-slate-400"
-                          }`}
-                        >
-                          {mm.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="flex gap-2">
-                      <input
-                        type="text"
-                        value={manualVideoTopic}
-                        onChange={(e) => setManualVideoTopic(e.target.value)}
-                        placeholder="টপিক বা মুভির নাম লিখুন..."
-                        className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none"
-                      />
-                      <button
-                        onClick={() => void handleManualCreateVideo()}
-                        className="px-3 rounded-lg bg-cyan-500 text-slate-950 font-bold"
-                      >
-                        বানান
-                      </button>
-                    </div>
-                    {videoJob && (
-                      <p className="text-[11px] text-amber-300">
-                        {videoJob.message}
-                      </p>
-                    )}
+                  {/* স্টুডিও ট্যাব সুইচার (নতুন ভিডিও vs ভিডিও ডাবিং) */}
+                  <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-950 p-1 border border-slate-800">
+                    <button
+                      onClick={() => setStudioTab("create")}
+                      className={`flex items-center justify-center gap-1.5 py-2 rounded-lg font-semibold transition ${
+                        studioTab === "create"
+                          ? "bg-cyan-500/20 border border-cyan-400/60 text-cyan-200"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      <Film className="w-3.5 h-3.5" />
+                      <span>নতুন ভিডিও</span>
+                    </button>
+                    <button
+                      onClick={() => setStudioTab("dub")}
+                      className={`flex items-center justify-center gap-1.5 py-2 rounded-lg font-semibold transition ${
+                        studioTab === "dub"
+                          ? "bg-pink-500/20 border border-pink-400/60 text-pink-200"
+                          : "text-slate-400"
+                      }`}
+                    >
+                      <Languages className="w-3.5 h-3.5" />
+                      <span>ভিডিও ডাবিং</span>
+                    </button>
                   </div>
 
-                  {/* ২. নিজের ট্রেইলার / কাস্টম ক্লিপ আপলোড */}
-                  <div className="rounded-xl bg-slate-950/90 border border-purple-500/35 p-3 space-y-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-purple-300 font-semibold">
-                        🎞️ কাস্টম ট্রেইলার/ক্লিপ ({customClips.length}টি)
-                      </span>
-                      {customClips.length > 0 && (
+                  {/* ট্যাব ১: নতুন শর্ট ভিডিও তৈরি */}
+                  {studioTab === "create" && (
+                    <>
+                      <div className="rounded-xl bg-slate-950/90 border border-cyan-500/40 p-3 space-y-2">
+                        <div className="text-cyan-300 font-semibold">
+                          🎬 নতুন বাংলা শর্ট ভিডিও বানান
+                        </div>
+
+                        <div className="flex flex-wrap gap-1">
+                          {MEDIA_MODE_LABELS.map((mm) => (
+                            <button
+                              key={mm.id}
+                              onClick={() => setSelectedMediaMode(mm.id)}
+                              className={`px-2 py-1 rounded-full text-[10px] font-semibold border transition ${
+                                selectedMediaMode === mm.id
+                                  ? "bg-cyan-500/25 border-cyan-400 text-cyan-200"
+                                  : "bg-slate-900 border-slate-700 text-slate-400"
+                              }`}
+                            >
+                              {mm.label}
+                            </button>
+                          ))}
+                        </div>
+
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={manualVideoTopic}
+                            onChange={(e) => setManualVideoTopic(e.target.value)}
+                            placeholder="টপিক বা মুভির নাম লিখুন..."
+                            className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none"
+                          />
+                          <button
+                            onClick={() => void handleManualCreateVideo()}
+                            className="px-3 rounded-lg bg-cyan-500 text-slate-950 font-bold"
+                          >
+                            বানান
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="rounded-xl bg-slate-950/90 border border-purple-500/35 p-3 space-y-2">
+                        <div className="flex items-center justify-between">
+                          <span className="text-purple-300 font-semibold">
+                            🎞️ কাস্টম ক্লিপ ({customClips.length}টি)
+                          </span>
+                          {customClips.length > 0 && (
+                            <button
+                              onClick={() => void handleClearCustomClips()}
+                              className="text-[11px] text-rose-300 hover:underline"
+                            >
+                              🧹 সব মুছুন
+                            </button>
+                          )}
+                        </div>
+                        <label className="flex items-center justify-center gap-2 rounded-lg bg-purple-500/15 border border-purple-400/50 py-2 text-purple-200 font-semibold cursor-pointer">
+                          <Upload className="w-3.5 h-3.5" />
+                          <span>ট্রেইলার/ক্লিপ আপলোড (.mp4, ২০MB পর্যন্ত)</span>
+                          <input
+                            type="file"
+                            accept="video/*"
+                            className="hidden"
+                            onChange={(e) =>
+                              void handleUploadCustomClip(e.target.files?.[0])
+                            }
+                          />
+                        </label>
+                        {clipMsg && (
+                          <p className="text-[11px] text-purple-200">{clipMsg}</p>
+                        )}
+                      </div>
+                    </>
+                  )}
+
+                  {/* ট্যাব ২: AI ভিডিও ডাবিং (Google Drive + বড় ভিডিও ২GB আপলোড) */}
+                  {studioTab === "dub" && (
+                    <div className="rounded-xl bg-slate-950/90 border border-pink-500/40 p-3 space-y-2.5">
+                      <div className="text-pink-300 font-semibold">
+                        🎙️ যেকোনো ভিডিও ডাবিং (নারী + পুরুষ ভয়েস)
+                      </div>
+
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-slate-400">ভাষা:</span>
+                        {DUB_LANGS.map((l) => (
+                          <button
+                            key={l.id}
+                            onClick={() => setDubLang(l.id)}
+                            className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+                              dubLang === l.id
+                                ? "bg-pink-500/25 border-pink-400 text-pink-200"
+                                : "bg-slate-900 border-slate-700 text-slate-400"
+                            }`}
+                          >
+                            {l.label}
+                          </button>
+                        ))}
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-[11px]">
+                        <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={dubSubtitles}
+                            onChange={(e) => setDubSubtitles(e.target.checked)}
+                            className="accent-pink-400"
+                          />
+                          <span>সাবটাইটেল দেখান</span>
+                        </label>
+                        <label className="flex items-center gap-1.5 text-slate-300 cursor-pointer">
+                          <input
+                            type="checkbox"
+                            checked={dubKeepBg}
+                            onChange={(e) => setDubKeepBg(e.target.checked)}
+                            className="accent-pink-400"
+                          />
+                          <span>হালকা ব্যাকগ্রাউন্ড সাউন্ড</span>
+                        </label>
+                      </div>
+
+                      {/* উপায় A: Google Drive লিংক */}
+                      <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                        <label className="block text-[11px] text-slate-300">
+                          ১. Google Drive / ভিডিও লিংক দিয়ে ডাবিং (বড় ভিডিওর জন্য সেরা):
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            value={dubDriveUrl}
+                            onChange={(e) => setDubDriveUrl(e.target.value)}
+                            placeholder="https://drive.google.com/file/d/..."
+                            className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none"
+                          />
+                          <button
+                            onClick={() => void handleDubFromDriveLink()}
+                            className="px-3 rounded-lg bg-pink-500 text-slate-950 font-bold"
+                          >
+                            ডাবিং
+                          </button>
+                        </div>
+                      </div>
+
+                      {/* উপায় B: ফোন থেকে বড় ভিডিও আপলোড (২GB পর্যন্ত + লাইভ % বার) */}
+                      <div className="space-y-1.5 pt-1 border-t border-slate-800">
+                        <label className="block text-[11px] text-slate-300">
+                          ২. অথবা সরাসরি ফোন থেকে বাছাই করুন (২GB পর্যন্ত):
+                        </label>
                         <button
-                          onClick={() => void handleClearCustomClips()}
-                          className="text-[11px] text-rose-300 hover:underline"
+                          onClick={() => void handlePickAndDubLargeVideo()}
+                          disabled={isUploadingLarge}
+                          className="w-full flex items-center justify-center gap-2 rounded-lg bg-pink-500/20 border border-pink-400/60 py-2.5 text-pink-200 font-semibold active:scale-95 transition"
                         >
-                          🧹 সব মুছুন
+                          <Upload className="w-4 h-4" />
+                          <span>
+                            {isUploadingLarge
+                              ? "আপলোড হচ্ছে..."
+                              : "ফোন থেকে বড় ভিডিও বাছাই ও ডাবিং"}
+                          </span>
                         </button>
+
+                        {uploadProgress && (
+                          <div className="space-y-1 pt-1">
+                            <div className="flex justify-between text-[11px] text-cyan-300">
+                              <span className="truncate max-w-[60%]">
+                                {uploadProgress.fileName}
+                              </span>
+                              <span>
+                                {uploadProgress.percent}% (
+                                {formatMb(uploadProgress.loadedBytes)} /{" "}
+                                {formatMb(uploadProgress.totalBytes)})
+                              </span>
+                            </div>
+                            <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
+                              <div
+                                className="h-full bg-gradient-to-r from-cyan-400 to-pink-500 transition-all duration-200"
+                                style={{ width: `${uploadProgress.percent}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+                      </div>
+
+                      {dubUploadErr && (
+                        <p className="text-[11px] text-rose-300">{dubUploadErr}</p>
                       )}
                     </div>
-                    <label className="flex items-center justify-center gap-2 rounded-lg bg-purple-500/15 border border-purple-400/50 py-2 text-purple-200 font-semibold cursor-pointer">
-                      <Upload className="w-3.5 h-3.5" />
-                      <span>ফোন থেকে ক্লিপ আপলোড (.mp4, সর্বোচ্চ 20MB)</span>
-                      <input
-                        type="file"
-                        accept="video/*"
-                        className="hidden"
-                        onChange={(e) =>
-                          void handleUploadCustomClip(e.target.files?.[0])
-                        }
-                      />
-                    </label>
-                    {clipMsg && (
-                      <p className="text-[11px] text-purple-200">{clipMsg}</p>
-                    )}
-                  </div>
+                  )}
 
-                  {/* ৩. তৈরি হওয়া ভিডিও লিস্ট + ডাউনলোড + ডিলিট */}
+                  {videoJob && (
+                    <div className="rounded-lg bg-amber-950/40 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200">
+                      {videoJob.message}
+                    </div>
+                  )}
+
+                  {/* তৈরি হওয়া / ডাবিং হওয়া ভিডিও লিস্ট + ডাউনলোড + ডিলিট */}
                   {videos.map((v) => (
                     <div
                       key={v.id}
