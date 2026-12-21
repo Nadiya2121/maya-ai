@@ -1,13 +1,19 @@
 import { getEffectiveConfig } from "../config/apiConfig";
+import {
+  pickAndUploadLargeVideoNative,
+  subscribeUploadProgress,
+  type UploadProgressPayload
+} from "./deviceBridge";
 
 export type MediaMode = "auto" | "photo" | "video" | "movie" | "custom";
+export type DubLang = "bn" | "hi" | "en";
 
 export interface GeneratedVideoItem {
   id: string;
   topic: string;
   mp4Url: string;
   createdAt: string;
-  mediaMode?: MediaMode;
+  mediaMode?: string;
 }
 
 export interface VideoJobUpdate {
@@ -115,6 +121,40 @@ export async function deleteGeneratedVideo(
   return { videos: next, githubDeleted };
 }
 
+export async function uploadLargeVideoWithProgress(
+  onProgress: (p: UploadProgressPayload) => void
+): Promise<{
+  success: boolean;
+  assetId?: string;
+  fileName?: string;
+  error?: string;
+}> {
+  const cfg = getEffectiveConfig();
+  const token = cfg.githubToken;
+  const videoRepo = normalizeRepo(cfg.githubVideoRepo);
+  if (!token || !videoRepo) {
+    return {
+      success: false,
+      error: "SETTING-এ GitHub Token এবং Video Studio Repo বসানো নেই।"
+    };
+  }
+
+  const handle = await subscribeUploadProgress(onProgress);
+  try {
+    const res = await pickAndUploadLargeVideoNative(videoRepo, token);
+    return {
+      success: res.success,
+      assetId: res.assetId,
+      fileName: res.fileName,
+      error: res.error
+    };
+  } finally {
+    if (handle) {
+      await handle.remove();
+    }
+  }
+}
+
 export async function listCustomClipsInStudio(): Promise<CustomClipInfo[]> {
   const cfg = getEffectiveConfig();
   const token = cfg.githubToken;
@@ -151,7 +191,7 @@ export async function uploadCustomClipToStudio(
   if (file.size > 20 * 1024 * 1024) {
     return {
       success: false,
-      error: "ক্লিপটি ২০ মেগাবাইটের (20MB) ছোট হতে হবে।"
+      error: "কাস্টম ক্লিপ ২০MB-এর ছোট হতে হবে (বড় ভিডিওর জন্য ডাবিং বা Google Drive ব্যবহার করুন)।"
     };
   }
 
@@ -183,7 +223,7 @@ export async function uploadCustomClipToStudio(
 
     return {
       success: true,
-      message: `✅ ক্লিপ আপলোড হয়েছে (${fileName})! এখন ভিডিও বানাতে বলুন।`
+      message: `✅ ক্লিপ আপলোড হয়েছে (${fileName})!`
     };
   } catch (err) {
     return {
@@ -234,16 +274,10 @@ export async function triggerAndWatchShortVideo(
   const token = cfg.githubToken;
   const videoRepo = normalizeRepo(cfg.githubVideoRepo);
 
-  if (!token) {
+  if (!token || !videoRepo) {
     return {
       success: false,
-      error: "ভিডিও বানাতে SETTING-এ গিয়ে একবার GitHub Token সেভ করতে হবে।"
-    };
-  }
-  if (!videoRepo) {
-    return {
-      success: false,
-      error: "SETTING-এ Video Studio Repo (যেমন Nadiya2121/maya-video-studio) বসানো নেই।"
+      error: "SETTING-এ GitHub Token ও Video Studio Repo সেভ করা নেই।"
     };
   }
 
@@ -259,8 +293,7 @@ export async function triggerAndWatchShortVideo(
     token
   );
   if (!repoInfo.ok) {
-    const errMsg =
-      repoInfo.data?.message || `GitHub রিপো '${videoRepo}' পাওয়া যায়নি।`;
+    const errMsg = repoInfo.data?.message || `GitHub রিপো '${videoRepo}' পাওয়া যায়নি।`;
     onUpdate({ status: "error", topic: cleanTopic, message: "⚠️ " + errMsg });
     return { success: false, error: errMsg };
   }
@@ -274,18 +307,13 @@ export async function triggerAndWatchShortVideo(
       method: "POST",
       body: JSON.stringify({
         ref: branch,
-        inputs: {
-          topic: cleanTopic,
-          media_mode: mediaMode || "auto"
-        }
+        inputs: { topic: cleanTopic, media_mode: mediaMode || "auto" }
       })
     }
   );
 
   if (!dispatch.ok) {
-    const errMsg =
-      dispatch.data?.message ||
-      "ভিডিও ওয়ার্কফ্লো চালু করা যায়নি (টোকেনে repo ও workflow পারমিশন দেখুন)।";
+    const errMsg = dispatch.data?.message || "ভিডিও ওয়ার্কফ্লো চালু করা যায়নি।";
     onUpdate({ status: "error", topic: cleanTopic, message: "⚠️ " + errMsg });
     return { success: false, error: errMsg };
   }
@@ -296,7 +324,16 @@ export async function triggerAndWatchShortVideo(
     message: "🎬 ভিডিও তৈরি শুরু হয়েছে (প্রায় ১.৫–২ মিনিট লাগবে)..."
   });
 
-  void pollVideoRun(videoRepo, token, cleanTopic, mediaMode, startedAt, onUpdate);
+  void pollWorkflowRun(
+    videoRepo,
+    token,
+    "make-video.yml",
+    "Create Maya Short Video",
+    cleanTopic,
+    mediaMode,
+    startedAt,
+    onUpdate
+  );
 
   return {
     success: true,
@@ -304,23 +341,117 @@ export async function triggerAndWatchShortVideo(
   };
 }
 
-async function pollVideoRun(
+export async function triggerAndWatchDubbing(
+  params: {
+    videoUrl?: string;
+    assetId?: string;
+    targetLang: DubLang;
+    addSubtitles: boolean;
+    keepBgAudio: boolean;
+    title?: string;
+  },
+  onUpdate: (u: VideoJobUpdate) => void
+): Promise<{ success: boolean; message?: string; error?: string }> {
+  const cfg = getEffectiveConfig();
+  const token = cfg.githubToken;
+  const videoRepo = normalizeRepo(cfg.githubVideoRepo);
+
+  if (!token || !videoRepo) {
+    return {
+      success: false,
+      error: "SETTING-এ GitHub Token ও Video Studio Repo সেভ করা নেই।"
+    };
+  }
+  if (!params.videoUrl && !params.assetId) {
+    return {
+      success: false,
+      error: "ডাবিং করার জন্য Google Drive লিংক দিন বা ফোন থেকে ভিডিও বাছাই করুন।"
+    };
+  }
+
+  const label = params.title || `ডাবিং (${params.targetLang.toUpperCase()})`;
+  onUpdate({
+    status: "starting",
+    topic: label,
+    message: `🎙️ "${label}" ডাবিং শুরু করা হচ্ছে...`
+  });
+
+  const repoInfo = await ghJson(`https://api.github.com/repos/${videoRepo}`, token);
+  if (!repoInfo.ok) {
+    const errMsg = repoInfo.data?.message || `GitHub রিপো '${videoRepo}' পাওয়া যায়নি।`;
+    onUpdate({ status: "error", topic: label, message: "⚠️ " + errMsg });
+    return { success: false, error: errMsg };
+  }
+  const branch = repoInfo.data?.default_branch || "main";
+
+  const startedAt = Date.now();
+  const dispatch = await ghJson(
+    `https://api.github.com/repos/${videoRepo}/actions/workflows/dub-video.yml/dispatches`,
+    token,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        ref: branch,
+        inputs: {
+          video_url: params.videoUrl || "",
+          asset_id: params.assetId || "",
+          target_lang: params.targetLang || "bn",
+          add_subtitles: params.addSubtitles ? "true" : "false",
+          keep_bg_audio: params.keepBgAudio ? "true" : "false",
+          title: label
+        }
+      })
+    }
+  );
+
+  if (!dispatch.ok) {
+    const errMsg = dispatch.data?.message || "ডাবিং ওয়ার্কফ্লো চালু করা যায়নি।";
+    onUpdate({ status: "error", topic: label, message: "⚠️ " + errMsg });
+    return { success: false, error: errMsg };
+  }
+
+  onUpdate({
+    status: "building",
+    topic: label,
+    message: "🎙️ AI ডাবিং হচ্ছে (বড় ভিডিও হলে ২–৪ মিনিট লাগতে পারে)..."
+  });
+
+  void pollWorkflowRun(
+    videoRepo,
+    token,
+    "dub-video.yml",
+    "Dub Video with Maya AI",
+    label,
+    `dub-${params.targetLang}`,
+    startedAt,
+    onUpdate
+  );
+
+  return {
+    success: true,
+    message: `ভিডিও ডাবিং শুরু হয়েছে! শেষ হলেই অ্যাপের ভেতরেই ডাউনলোড করতে পারবেন।`
+  };
+}
+
+async function pollWorkflowRun(
   videoRepo: string,
   token: string,
-  topic: string,
-  mediaMode: MediaMode,
+  workflowFile: string,
+  workflowName: string,
+  topicLabel: string,
+  modeTag: string,
   startedAt: number,
   onUpdate: (u: VideoJobUpdate) => void
 ) {
   let targetRunId: number | null = null;
 
-  for (let attempt = 0; attempt < 35; attempt++) {
+  for (let attempt = 0; attempt < 55; attempt++) {
     await new Promise((r) => setTimeout(r, attempt === 0 ? 5000 : 9000));
 
     try {
       if (!targetRunId) {
         const listRes = await ghJson(
-          `https://api.github.com/repos/${videoRepo}/actions/runs?event=workflow_dispatch&per_page=5`,
+          `https://api.github.com/repos/${videoRepo}/actions/runs?event=workflow_dispatch&per_page=6`,
           token
         );
         const runs = listRes.data?.workflow_runs || [];
@@ -328,8 +459,7 @@ async function pollVideoRun(
           const created = new Date(r.created_at).getTime();
           return (
             created >= startedAt - 15000 &&
-            (r.path?.includes("make-video.yml") ||
-              r.name?.includes("Create Maya Short Video"))
+            (r.path?.includes(workflowFile) || r.name === workflowName)
           );
         });
         if (matched) targetRunId = matched.id;
@@ -348,9 +478,9 @@ async function pollVideoRun(
           const mp4Url = `https://github.com/${videoRepo}/releases/download/video-${targetRunId}/maya_short_video.mp4`;
           saveVideoItem({
             id: String(targetRunId),
-            topic,
+            topic: topicLabel,
             mp4Url,
-            mediaMode,
+            mediaMode: modeTag,
             createdAt: new Date().toLocaleTimeString("bn-BD", {
               hour: "2-digit",
               minute: "2-digit"
@@ -358,16 +488,16 @@ async function pollVideoRun(
           });
           onUpdate({
             status: "ready",
-            topic,
+            topic: topicLabel,
             mp4Url,
-            message: `✅ "${topic}" ভিডিও রেডি! নিচের কার্ড থেকে দেখুন বা ডাউনলোড করুন।`
+            message: `✅ "${topicLabel}" রেডি! নিচের কার্ড থেকে দেখুন বা ডাউনলোড করুন।`
           });
           return;
         } else {
           onUpdate({
             status: "error",
-            topic,
-            message: `⚠️ ভিডিও তৈরি ব্যর্থ হয়েছে (${run.conclusion || "failed"})।`
+            topic: topicLabel,
+            message: `⚠️ কাজটি ব্যর্থ হয়েছে (${run.conclusion || "failed"})।`
           });
           return;
         }
@@ -377,7 +507,7 @@ async function pollVideoRun(
 
   onUpdate({
     status: "error",
-    topic,
+    topic: topicLabel,
     message: "⚠️ ভিডিও তৈরিতে প্রত্যাশার চেয়ে বেশি সময় লাগছে—GitHub Actions চেক করুন।"
   });
 }
