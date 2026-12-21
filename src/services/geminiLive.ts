@@ -8,7 +8,9 @@ import { AudioEngine } from "../audio/audioEngine";
 import { executeDeviceTool, listLocalProjectFiles } from "./deviceBridge";
 import { executeDeveloperTool, isDeveloperTool } from "./developerAgent";
 import {
+  triggerAndWatchDubbing,
   triggerAndWatchShortVideo,
+  type DubLang,
   type MediaMode,
   type VideoJobUpdate
 } from "./videoStudioService";
@@ -37,7 +39,7 @@ const TOOL_DECLARATIONS = [
   {
     name: "createShortVideo",
     description:
-      "Creates a vertical 9:16 Bengali short MP4 video with Maya's natural voice. Set mediaMode to 'photo' for still photos, 'video' for stock video clips, 'movie' for movie reviews, 'custom' for user's uploaded trailer clips, or 'auto'.",
+      "Creates a vertical 9:16 Bengali short MP4 video with Maya's natural voice. Set mediaMode to 'photo', 'video', 'movie', 'custom', or 'auto'.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -51,6 +53,37 @@ const TOOL_DECLARATIONS = [
         }
       },
       required: ["topic"]
+    }
+  },
+  {
+    name: "dubVideo",
+    description:
+      "Dubs a video from a Google Drive or direct MP4 URL into Bengali ('bn'), Hindi ('hi'), or English ('en') with matching male/female voices.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        videoUrl: {
+          type: Type.STRING,
+          description: "Google Drive share URL or direct MP4 URL"
+        },
+        targetLang: {
+          type: Type.STRING,
+          description: "Target dubbing language: bn, hi, or en"
+        },
+        addSubtitles: {
+          type: Type.BOOLEAN,
+          description: "Whether to burn subtitles into the video"
+        },
+        keepBgAudio: {
+          type: Type.BOOLEAN,
+          description: "Whether to keep faint original background music/sound"
+        },
+        title: {
+          type: Type.STRING,
+          description: "Short display title for the dubbed video"
+        }
+      },
+      required: ["videoUrl"]
     }
   },
   {
@@ -349,7 +382,7 @@ export class GeminiLiveService {
         contextLines.push(`GitHub: ${cfg.githubRepo} (${cfg.githubBranch})`);
       }
       if (cfg.githubVideoRepo && cfg.githubToken) {
-        contextLines.push(`Video Studio Ready: ${cfg.githubVideoRepo}`);
+        contextLines.push(`Video Studio & Dubbing Ready: ${cfg.githubVideoRepo}`);
       }
 
       const ai = new GoogleGenAI({ apiKey: cfg.geminiApiKey });
@@ -541,6 +574,31 @@ export class GeminiLiveService {
             });
             this.callbacks.onActionLog(
               res.success ? `🎬 ${res.message}` : `⚠️ ${res.error}`
+            );
+            responses.push({
+              id: call.id,
+              name: call.name,
+              response: { result: res }
+            });
+            continue;
+          }
+
+          if (call.name === "dubVideo") {
+            const rawLang = String(args.targetLang || "bn").toLowerCase();
+            const targetLang: DubLang =
+              rawLang === "hi" || rawLang === "en" ? rawLang : "bn";
+            const res = await triggerAndWatchDubbing(
+              {
+                videoUrl: String(args.videoUrl || ""),
+                targetLang,
+                addSubtitles: args.addSubtitles !== false,
+                keepBgAudio: args.keepBgAudio !== false,
+                title: String(args.title || "Maya Dubbed Video")
+              },
+              (u) => this.callbacks.onVideoUpdate?.(u)
+            );
+            this.callbacks.onActionLog(
+              res.success ? `🎙️ ${res.message}` : `⚠️ ${res.error}`
             );
             responses.push({
               id: call.id,
