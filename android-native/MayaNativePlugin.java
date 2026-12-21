@@ -23,6 +23,7 @@ import android.provider.AlarmClock;
 import android.provider.ContactsContract;
 import android.provider.DocumentsContract;
 import android.provider.MediaStore;
+import android.provider.OpenableColumns;
 import android.provider.Settings;
 
 import androidx.activity.result.ActivityResult;
@@ -40,11 +41,17 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -101,6 +108,191 @@ public class MayaNativePlugin extends Plugin {
             payload.put("action", action);
             notifyListeners("hudAction", payload);
         });
+    }
+
+    // =========================================================================
+    // 🎬 বড় ভিডিও (২GB পর্যন্ত) স্ট্রিমিং আপলোড + লাইভ % প্রগ্রেস
+    // =========================================================================
+    @PluginMethod
+    public void pickAndUploadLargeVideo(PluginCall call) {
+        String videoRepo = call.getString("videoRepo", "").trim();
+        String token = call.getString("githubToken", "").trim();
+        if (videoRepo.isEmpty() || token.isEmpty()) {
+            resolveError(call, "pickAndUploadLargeVideo", "GitHub Token ও Video Studio Repo আগে সেট করুন।");
+            return;
+        }
+
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("video/*");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        startActivityForResult(call, intent, "handleLargeVideoPickResult");
+    }
+
+    @ActivityCallback
+    private void handleLargeVideoPickResult(PluginCall call, ActivityResult result) {
+        if (call == null) return;
+        if (result.getResultCode() != Activity.RESULT_OK || result.getData() == null || result.getData().getData() == null) {
+            resolveError(call, "pickAndUploadLargeVideo", "ভিডিও বাছাই বাতিল হয়েছে।");
+            return;
+        }
+
+        Uri videoUri = result.getData().getData();
+        String videoRepo = call.getString("videoRepo", "").trim();
+        String token = call.getString("githubToken", "").trim();
+
+        new Thread(() -> streamVideoToGithubRelease(call, videoUri, videoRepo, token)).start();
+    }
+
+    private void streamVideoToGithubRelease(PluginCall call, Uri videoUri, String videoRepo, String token) {
+        try {
+            ContentResolver cr = getContext().getContentResolver();
+            String rawName = "video.mp4";
+            long fileSize = -1;
+
+            try (Cursor c = cr.query(videoUri, new String[]{ OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE }, null, null, null)) {
+                if (c != null && c.moveToFirst()) {
+                    String n = c.getString(0);
+                    if (n != null && !n.trim().isEmpty()) rawName = n.trim();
+                    if (!c.isNull(1)) fileSize = c.getLong(1);
+                }
+            }
+
+            if (fileSize <= 0) {
+                try (ParcelFileDescriptor pfd = cr.openFileDescriptor(videoUri, "r")) {
+                    if (pfd != null) fileSize = pfd.getStatSize();
+                } catch (Exception ignored) {}
+            }
+
+            String safeName = System.currentTimeMillis() + "_" + rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
+            emitUploadProgress(0, 0, fileSize, rawName);
+
+            long releaseId = ensureDubInboxRelease(videoRepo, token);
+            String uploadUrl = "https://uploads.github.com/repos/" + videoRepo + "/releases/"
+                + releaseId + "/assets?name=" + URLEncoder.encode(safeName, "UTF-8");
+
+            HttpURLConnection conn = (HttpURLConnection) new URL(uploadUrl).openConnection();
+            conn.setDoOutput(true);
+            conn.setRequestMethod("POST");
+            conn.setConnectTimeout(20000);
+            conn.setReadTimeout(120000);
+            conn.setRequestProperty("Authorization", "Bearer " + token);
+            conn.setRequestProperty("Accept", "application/vnd.github+json");
+            conn.setRequestProperty("Content-Type", "application/octet-stream");
+
+            if (fileSize > 0) {
+                conn.setFixedLengthStreamingMode(fileSize);
+            } else {
+                conn.setChunkedStreamingMode(65536);
+            }
+
+            long loaded = 0;
+            int lastPercent = -1;
+            long lastEmitMs = 0;
+
+            try (InputStream is = cr.openInputStream(videoUri);
+                 OutputStream os = conn.getOutputStream()) {
+                if (is == null) {
+                    resolveError(call, "pickAndUploadLargeVideo", "ভিডিও ফাইল পড়া যায়নি।");
+                    return;
+                }
+                byte[] buf = new byte[65536];
+                int read;
+                while ((read = is.read(buf)) != -1) {
+                    os.write(buf, 0, read);
+                    loaded += read;
+                    long now = System.currentTimeMillis();
+                    int pct = (fileSize > 0) ? (int) Math.min(99, (loaded * 100L) / fileSize) : 0;
+                    if (pct != lastPercent && (now - lastEmitMs > 250 || pct == 99)) {
+                        lastPercent = pct;
+                        lastEmitMs = now;
+                        emitUploadProgress(pct, loaded, fileSize, rawName);
+                    }
+                }
+                os.flush();
+            }
+
+            int code = conn.getResponseCode();
+            InputStream respStream = (code >= 200 && code < 300) ? conn.getInputStream() : conn.getErrorStream();
+            String respBody = readAllText(respStream);
+
+            if (code < 200 || code >= 300) {
+                resolveError(call, "pickAndUploadLargeVideo", "আপলোড ব্যর্থ (" + code + "): " + respBody);
+                return;
+            }
+
+            JSONObject json = new JSONObject(respBody);
+            long assetId = json.getLong("id");
+            emitUploadProgress(100, loaded, fileSize, rawName);
+
+            JSObject ret = new JSObject();
+            ret.put("success", true);
+            ret.put("action", "pickAndUploadLargeVideo");
+            ret.put("assetId", String.valueOf(assetId));
+            ret.put("fileName", rawName);
+            ret.put("message", "✅ ভিডিও আপলোড সম্পন্ন হয়েছে: " + rawName);
+            call.resolve(ret);
+        } catch (Exception e) {
+            resolveError(call, "pickAndUploadLargeVideo", "আপলোড এরর: " + e.getMessage());
+        }
+    }
+
+    private long ensureDubInboxRelease(String videoRepo, String token) throws Exception {
+        String getUrl = "https://api.github.com/repos/" + videoRepo + "/releases/tags/dub-inbox";
+        HttpURLConnection getConn = (HttpURLConnection) new URL(getUrl).openConnection();
+        getConn.setRequestMethod("GET");
+        getConn.setRequestProperty("Authorization", "Bearer " + token);
+        getConn.setRequestProperty("Accept", "application/vnd.github+json");
+
+        if (getConn.getResponseCode() == 200) {
+            JSONObject obj = new JSONObject(readAllText(getConn.getInputStream()));
+            return obj.getLong("id");
+        }
+
+        String createUrl = "https://api.github.com/repos/" + videoRepo + "/releases";
+        HttpURLConnection postConn = (HttpURLConnection) new URL(createUrl).openConnection();
+        postConn.setDoOutput(true);
+        postConn.setRequestMethod("POST");
+        postConn.setRequestProperty("Authorization", "Bearer " + token);
+        postConn.setRequestProperty("Accept", "application/vnd.github+json");
+        postConn.setRequestProperty("Content-Type", "application/json");
+
+        JSONObject body = new JSONObject();
+        body.put("tag_name", "dub-inbox");
+        body.put("name", "Maya Dubbing Inbox");
+        body.put("body", "Temporary storage for Maya AI video dubbing");
+        body.put("prerelease", false);
+
+        try (OutputStream os = postConn.getOutputStream()) {
+            os.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        }
+
+        int code = postConn.getResponseCode();
+        InputStream rs = (code >= 200 && code < 300) ? postConn.getInputStream() : postConn.getErrorStream();
+        String respText = readAllText(rs);
+        if (code < 200 || code >= 300) {
+            throw new RuntimeException("Could not create dub-inbox release (" + code + "): " + respText);
+        }
+        return new JSONObject(respText).getLong("id");
+    }
+
+    private void emitUploadProgress(int percent, long loadedBytes, long totalBytes, String fileName) {
+        JSObject payload = new JSObject();
+        payload.put("percent", percent);
+        payload.put("loadedBytes", loadedBytes);
+        payload.put("totalBytes", totalBytes);
+        payload.put("fileName", fileName);
+        notifyListeners("uploadProgress", payload);
+    }
+
+    private String readAllText(InputStream is) throws Exception {
+        if (is == null) return "";
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(is, StandardCharsets.UTF_8))) {
+            StringBuilder sb = new StringBuilder();
+            String line;
+            while ((line = br.readLine()) != null) sb.append(line);
+            return sb.toString();
+        }
     }
 
     // =========================================================================
