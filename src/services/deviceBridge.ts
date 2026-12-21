@@ -11,6 +11,13 @@ import {
   getTasks
 } from "./taskService";
 
+export interface UploadProgressPayload {
+  percent: number;
+  loadedBytes: number;
+  totalBytes: number;
+  fileName: string;
+}
+
 export interface ToolExecutionResult {
   success: boolean;
   action: string;
@@ -20,6 +27,8 @@ export interface ToolExecutionResult {
   content?: string;
   folderName?: string;
   hasFolder?: boolean;
+  assetId?: string;
+  fileName?: string;
   files?: string[];
   contacts?: Array<{ name: string; phone: string }>;
 }
@@ -69,6 +78,10 @@ interface MayaNativePlugin {
     filePath: string;
     content: string;
   }): Promise<ToolExecutionResult>;
+  pickAndUploadLargeVideo(options: {
+    videoRepo: string;
+    githubToken: string;
+  }): Promise<ToolExecutionResult>;
   addListener(
     eventName: "screenFrame",
     listenerFunc: (data: { imageBase64: string }) => void
@@ -76,6 +89,10 @@ interface MayaNativePlugin {
   addListener(
     eventName: "hudAction",
     listenerFunc: (data: { action: "mute_toggle" | "terminate" }) => void
+  ): Promise<PluginListenerHandle>;
+  addListener(
+    eventName: "uploadProgress",
+    listenerFunc: (data: UploadProgressPayload) => void
   ): Promise<PluginListenerHandle>;
 }
 
@@ -112,6 +129,27 @@ export function isNativeAndroid(): boolean {
   return Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 }
 
+export async function pickAndUploadLargeVideoNative(
+  videoRepo: string,
+  githubToken: string
+): Promise<ToolExecutionResult> {
+  if (!isNativeAndroid()) {
+    return {
+      success: false,
+      action: "pickAndUploadLargeVideo",
+      error: "২GB পর্যন্ত বড় ভিডিও সরাসরি ফোন থেকে আপলোড করতে Android APK ব্যবহার করুন (ব্রাউজারে Google Drive লিংক দিন)।"
+    };
+  }
+  return await MayaNative.pickAndUploadLargeVideo({ videoRepo, githubToken });
+}
+
+export async function subscribeUploadProgress(
+  onProgress: (p: UploadProgressPayload) => void
+): Promise<PluginListenerHandle | null> {
+  if (!isNativeAndroid()) return null;
+  return await MayaNative.addListener("uploadProgress", onProgress);
+}
+
 export async function setFloatingBubbleEnabled(
   enable: boolean
 ): Promise<ToolExecutionResult> {
@@ -132,9 +170,7 @@ export async function syncFloatingHudState(
   if (!isNativeAndroid()) return;
   try {
     await MayaNative.updateFloatingHud({ statusText, muted });
-  } catch {
-    // service may not be active
-  }
+  } catch {}
 }
 
 export async function subscribeHudActions(
@@ -401,13 +437,13 @@ async function handleOpenWhatsApp(): Promise<ToolExecutionResult> {
 async function handleOpenApp(rawName: string): Promise<ToolExecutionResult> {
   const normalized = rawName.trim().toLowerCase().replace(/\s+/g, "");
   const aliasMap: Record<string, string> = {
-    "googleplay": "playstore",
-    "play": "playstore",
-    "googlemaps": "maps",
-    "fb": "facebook",
-    "insta": "instagram",
-    "yt": "youtube",
-    "wa": "whatsapp"
+    googleplay: "playstore",
+    play: "playstore",
+    googlemaps: "maps",
+    fb: "facebook",
+    insta: "instagram",
+    yt: "youtube",
+    wa: "whatsapp"
   };
   const appName = aliasMap[normalized] || normalized;
 
