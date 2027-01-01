@@ -101,6 +101,7 @@ const MODE_INFO: Record<
 
 const MEDIA_MODE_LABELS: Array<{ id: MediaMode; label: string }> = [
   { id: "auto", label: "অটো" },
+  { id: "cartoon", label: "🎨 ২ডি কার্টুন" },
   { id: "photo", label: "📷 ছবি" },
   { id: "video", label: "🎥 ভিডিও" },
   { id: "movie", label: "🍿 মুভি" },
@@ -148,6 +149,13 @@ function formatMb(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+function formatElapsed(sec?: number): string {
+  if (!sec || sec <= 0) return "00:00";
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+
 export default function App() {
   const [mode, setMode] = useState<PersonalityMode>("professional");
   const [avatarStyle, setAvatarStyle] = useState<AvatarStyle>(
@@ -182,7 +190,8 @@ export default function App() {
   );
   const [videoJob, setVideoJob] = useState<VideoJobUpdate | null>(null);
   const [manualVideoTopic, setManualVideoTopic] = useState("");
-  const [selectedMediaMode, setSelectedMediaMode] = useState<MediaMode>("auto");
+  const [selectedMediaMode, setSelectedMediaMode] =
+    useState<MediaMode>("cartoon");
   const [customClips, setCustomClips] = useState<CustomClipInfo[]>([]);
   const [clipMsg, setClipMsg] = useState<string>("");
   const [deletingVideoId, setDeletingVideoId] = useState<string | null>(null);
@@ -220,7 +229,9 @@ export default function App() {
   const handleVideoJobUpdate = (u: VideoJobUpdate) => {
     setVideoJob(u);
     setStatusMessage(u.message);
-    pushLog(u.message);
+    if (u.status !== "building" || (u.progressPct && u.progressPct % 20 === 0)) {
+      pushLog(u.message);
+    }
     if (u.status === "ready") {
       setVideos(getSavedVideos());
       setActiveDrawer("research");
@@ -640,11 +651,11 @@ export default function App() {
     );
   };
 
-  const handleDownloadVideo = (mp4Url: string) => {
+  const handleOpenExternalUrl = (url: string) => {
     if (isNativeAndroid()) {
-      void executeDeviceTool("openUrl", { url: mp4Url });
+      void executeDeviceTool("openUrl", { url });
     } else {
-      window.open(mp4Url, "_blank", "noopener,noreferrer");
+      window.open(url, "_blank", "noopener,noreferrer");
     }
   };
 
@@ -678,6 +689,8 @@ export default function App() {
   const openTasksCount = tasks.filter((t) => !t.done).length;
   const latestResearch = researchItems[0];
   const latestVideo = videos[0];
+  const isJobRunning =
+    videoJob?.status === "starting" || videoJob?.status === "building";
 
   return (
     <div className="relative h-[100dvh] w-full flex flex-col justify-between overflow-hidden bg-[#030a0c] text-slate-100">
@@ -920,18 +933,18 @@ export default function App() {
             <Film className="w-3 h-3" />
           </div>
           <p className="text-[11px] text-slate-300 truncate">
-            {videoJob?.status === "building"
-              ? "⏳ কাজ চলছে..."
+            {isJobRunning
+              ? `⏳ তৈরি হচ্ছে ${videoJob?.progressPct ?? 0}%`
               : latestVideo?.topic ||
                 latestResearch?.title ||
-                "ভিডিও তৈরি / ডাবিং"}
+                "২ডি কার্টুন / ডাবিং"}
           </p>
         </button>
       </footer>
 
       {activeDrawer && (
         <div className="fixed inset-0 z-40 flex items-end sm:items-center justify-center bg-black/75 backdrop-blur-sm p-3">
-          <div className="w-full max-w-md max-h-[85dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
+          <div className="w-full max-w-md max-h-[88dvh] flex flex-col rounded-2xl bg-[#051216] border border-emerald-500/40 p-4 shadow-2xl">
             <div className="flex items-center justify-between pb-2 mb-3 border-b border-emerald-500/20">
               <span className="font-orbitron text-xs font-bold tracking-wider text-emerald-300 uppercase">
                 {activeDrawer === "memory" && "🧠 MAYA MEMORY"}
@@ -1087,7 +1100,9 @@ export default function App() {
                         <button
                           onClick={() => setTasks(toggleTaskById(t.id))}
                           className={`flex items-center gap-2 text-left flex-1 ${
-                            t.done ? "line-through text-slate-500" : "text-slate-100"
+                            t.done
+                              ? "line-through text-slate-500"
+                              : "text-slate-100"
                           }`}
                         >
                           <CheckCircle2
@@ -1122,7 +1137,7 @@ export default function App() {
                       }`}
                     >
                       <Film className="w-3.5 h-3.5" />
-                      <span>নতুন ভিডিও</span>
+                      <span>নতুন ভিডিও / কার্টুন</span>
                     </button>
                     <button
                       onClick={() => setStudioTab("dub")}
@@ -1137,12 +1152,104 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* ট্যাব ১: নতুন শর্ট ভিডিও তৈরি */}
+                  {/* লাইভ স্টুডিও প্রিভিউ উইন্ডো */}
+                  {videoJob && videoJob.status !== "ready" && (
+                    <div className="rounded-xl bg-[#04131a] border border-cyan-400/50 p-3 space-y-2 shadow-[0_0_20px_rgba(34,211,238,0.15)]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span
+                            className={`w-2 h-2 rounded-full shrink-0 ${
+                              videoJob.status === "error"
+                                ? "bg-rose-400"
+                                : "bg-emerald-400 animate-ping"
+                            }`}
+                          />
+                          <span className="font-orbitron text-[10px] font-bold text-cyan-300 tracking-wider">
+                            LIVE STUDIO
+                          </span>
+                          <span className="text-[11px] text-slate-200 truncate">
+                            • {videoJob.topic}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-2 shrink-0 text-[10px]">
+                          <span className="font-mono text-amber-300">
+                            {formatElapsed(videoJob.elapsedSec)}
+                          </span>
+                          {videoJob.runUrl && (
+                            <button
+                              onClick={() =>
+                                handleOpenExternalUrl(videoJob.runUrl!)
+                              }
+                              className="text-cyan-300 underline"
+                            >
+                              Logs ↗
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* ভিজ্যুয়াল প্রিভিউ বক্স (সিন তৈরি হওয়ার সাথে সাথেই ছবি ও ডায়লগ দেখাবে) */}
+                      <div className="relative rounded-lg bg-slate-950 border border-slate-800 overflow-hidden min-h-[150px] flex flex-col items-center justify-center">
+                        {videoJob.previewImage ? (
+                          <div className="w-full flex flex-col items-center bg-black">
+                            <img
+                              src={videoJob.previewImage}
+                              alt="Live scene preview"
+                              className="max-h-60 w-auto object-contain"
+                            />
+                            {videoJob.previewDialogue && (
+                              <div className="w-full bg-black/85 border-t border-cyan-500/30 px-2.5 py-1.5 text-[11px] text-amber-200 text-center">
+                                “{videoJob.previewDialogue}”
+                              </div>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="p-4 text-center space-y-1.5">
+                            <div className="text-xl animate-pulse">
+                              {videoJob.status === "error" ? "⚠️" : "🎬"}
+                            </div>
+                            <div className="text-[11px] text-slate-300">
+                              {videoJob.stageLabel || videoJob.message}
+                            </div>
+                            {videoJob.previewDialogue && (
+                              <div className="text-[10px] text-amber-200/90 italic">
+                                “{videoJob.previewDialogue}”
+                              </div>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {/* লাইভ % প্রগ্রেস বার */}
+                      <div className="space-y-1">
+                        <div className="flex justify-between text-[11px]">
+                          <span className="text-emerald-300 truncate max-w-[82%]">
+                            {videoJob.stageLabel || videoJob.message}
+                          </span>
+                          <span className="font-bold text-cyan-300">
+                            {videoJob.progressPct ?? 0}%
+                          </span>
+                        </div>
+                        <div className="w-full h-2 rounded-full bg-slate-900 overflow-hidden border border-slate-700">
+                          <div
+                            className={`h-full transition-all duration-500 ${
+                              videoJob.status === "error"
+                                ? "bg-rose-500"
+                                : "bg-gradient-to-r from-cyan-400 via-emerald-400 to-pink-500"
+                            }`}
+                            style={{ width: `${videoJob.progressPct ?? 5}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* ট্যাব ১: নতুন ২ডি কার্টুন / শর্ট ভিডিও তৈরি */}
                   {studioTab === "create" && (
                     <>
                       <div className="rounded-xl bg-slate-950/90 border border-cyan-500/40 p-3 space-y-2">
                         <div className="text-cyan-300 font-semibold">
-                          🎬 নতুন বাংলা শর্ট ভিডিও বানান
+                          🎬 নতুন ২ডি কার্টুন বা বাংলা ভিডিও বানান
                         </div>
 
                         <div className="flex flex-wrap gap-1">
@@ -1161,21 +1268,26 @@ export default function App() {
                           ))}
                         </div>
 
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={manualVideoTopic}
-                            onChange={(e) => setManualVideoTopic(e.target.value)}
-                            placeholder="টপিক বা মুভির নাম লিখুন..."
-                            className="flex-1 rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none"
-                          />
-                          <button
-                            onClick={() => void handleManualCreateVideo()}
-                            className="px-3 rounded-lg bg-cyan-500 text-slate-950 font-bold"
-                          >
-                            বানান
-                          </button>
-                        </div>
+                        <textarea
+                          rows={3}
+                          value={manualVideoTopic}
+                          onChange={(e) => setManualVideoTopic(e.target.value)}
+                          placeholder={
+                            selectedMediaMode === "cartoon"
+                              ? "গল্পের আইডিয়া লিখুন (যেমন: এক অলস ছেলের মাছ চাষের গল্প) অথবা ChatGPT থেকে পুরো ডায়লগ স্ক্রিপ্ট পেস্ট করুন..."
+                              : "টপিক, গল্প বা মুভির নাম লিখুন (অথবা পুরো স্ক্রিপ্ট পেস্ট করুন)..."
+                          }
+                          className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none resize-y text-slate-100 leading-relaxed"
+                        />
+                        <button
+                          onClick={() => void handleManualCreateVideo()}
+                          disabled={!manualVideoTopic.trim()}
+                          className="w-full py-2 rounded-lg bg-gradient-to-r from-cyan-500 to-emerald-400 text-slate-950 font-bold disabled:opacity-50 active:scale-[0.99] transition"
+                        >
+                          {selectedMediaMode === "cartoon"
+                            ? "🎨 ২ডি কার্টুন বানান"
+                            : "🎬 ভিডিও বানান"}
+                        </button>
                       </div>
 
                       <div className="rounded-xl bg-slate-950/90 border border-purple-500/35 p-3 space-y-2">
@@ -1205,13 +1317,15 @@ export default function App() {
                           />
                         </label>
                         {clipMsg && (
-                          <p className="text-[11px] text-purple-200">{clipMsg}</p>
+                          <p className="text-[11px] text-purple-200">
+                            {clipMsg}
+                          </p>
                         )}
                       </div>
                     </>
                   )}
 
-                  {/* ট্যাব ২: AI ভিডিও ডাবিং (Google Drive + বড় ভিডিও ২GB আপলোড) */}
+                  {/* ট্যাব ২: AI ভিডিও ডাবিং */}
                   {studioTab === "dub" && (
                     <div className="rounded-xl bg-slate-950/90 border border-pink-500/40 p-3 space-y-2.5">
                       <div className="text-pink-300 font-semibold">
@@ -1256,7 +1370,6 @@ export default function App() {
                         </label>
                       </div>
 
-                      {/* উপায় A: Google Drive লিংক */}
                       <div className="space-y-1.5 pt-1 border-t border-slate-800">
                         <label className="block text-[11px] text-slate-300">
                           ১. Google Drive / ভিডিও লিংক দিয়ে ডাবিং (বড় ভিডিওর জন্য সেরা):
@@ -1278,7 +1391,6 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* উপায় B: ফোন থেকে বড় ভিডিও আপলোড (২GB পর্যন্ত + লাইভ % বার) */}
                       <div className="space-y-1.5 pt-1 border-t border-slate-800">
                         <label className="block text-[11px] text-slate-300">
                           ২. অথবা সরাসরি ফোন থেকে বাছাই করুন (২GB পর্যন্ত):
@@ -1319,18 +1431,14 @@ export default function App() {
                       </div>
 
                       {dubUploadErr && (
-                        <p className="text-[11px] text-rose-300">{dubUploadErr}</p>
+                        <p className="text-[11px] text-rose-300">
+                          {dubUploadErr}
+                        </p>
                       )}
                     </div>
                   )}
 
-                  {videoJob && (
-                    <div className="rounded-lg bg-amber-950/40 border border-amber-500/35 px-3 py-2 text-[11px] text-amber-200">
-                      {videoJob.message}
-                    </div>
-                  )}
-
-                  {/* তৈরি হওয়া / ডাবিং হওয়া ভিডিও লিস্ট + ডাউনলোড + ডিলিট */}
+                  {/* তৈরি হওয়া / ডাবিং হওয়া ভিডিও লিস্ট */}
                   {videos.map((v) => (
                     <div
                       key={v.id}
@@ -1353,7 +1461,7 @@ export default function App() {
                       />
                       <div className="flex gap-2">
                         <button
-                          onClick={() => handleDownloadVideo(v.mp4Url)}
+                          onClick={() => handleOpenExternalUrl(v.mp4Url)}
                           className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-emerald-500/20 border border-emerald-400/60 py-2 text-emerald-200 font-semibold"
                         >
                           <Download className="w-4 h-4" />
