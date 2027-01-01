@@ -65,6 +65,7 @@ import {
   deleteGeneratedVideo,
   getSavedVideos,
   listCustomClipsInStudio,
+  syncVideosFromGitHub,
   triggerAndWatchDubbing,
   triggerAndWatchShortVideo,
   uploadCustomClipToStudio,
@@ -188,6 +189,7 @@ export default function App() {
   const [videos, setVideos] = useState<GeneratedVideoItem[]>(() =>
     getSavedVideos()
   );
+  const [syncingVideos, setSyncingVideos] = useState(false);
   const [videoJob, setVideoJob] = useState<VideoJobUpdate | null>(null);
   const [manualVideoTopic, setManualVideoTopic] = useState("");
   const [selectedMediaMode, setSelectedMediaMode] =
@@ -376,6 +378,7 @@ export default function App() {
         setActiveFolder(info.folderName);
       }
     });
+    void syncVideosFromGitHub().then(setVideos);
 
     let hudHandle: PluginListenerHandle | null = null;
     void subscribeHudActions((action) => {
@@ -582,11 +585,19 @@ export default function App() {
     setActiveDrawer(null);
   };
 
+  const handleSyncVideos = async () => {
+    setSyncingVideos(true);
+    const updated = await syncVideosFromGitHub();
+    setVideos(updated);
+    setSyncingVideos(false);
+  };
+
   const openVideoDrawer = () => {
     setVideos(getSavedVideos());
     setClipMsg("");
     setDubUploadErr("");
     setActiveDrawer("research");
+    void handleSyncVideos();
     void listCustomClipsInStudio().then(setCustomClips);
   };
 
@@ -1126,7 +1137,6 @@ export default function App() {
 
               {activeDrawer === "research" && (
                 <div className="space-y-3">
-                  {/* স্টুডিও ট্যাব সুইচার (নতুন ভিডিও vs ভিডিও ডাবিং) */}
                   <div className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-950 p-1 border border-slate-800">
                     <button
                       onClick={() => setStudioTab("create")}
@@ -1188,7 +1198,6 @@ export default function App() {
                         </div>
                       </div>
 
-                      {/* ভিজ্যুয়াল প্রিভিউ বক্স (সিন তৈরি হওয়ার সাথে সাথেই ছবি ও ডায়লগ দেখাবে) */}
                       <div className="relative rounded-lg bg-slate-950 border border-slate-800 overflow-hidden min-h-[150px] flex flex-col items-center justify-center">
                         {videoJob.previewImage ? (
                           <div className="w-full flex flex-col items-center bg-black">
@@ -1220,7 +1229,6 @@ export default function App() {
                         )}
                       </div>
 
-                      {/* লাইভ % প্রগ্রেস বার */}
                       <div className="space-y-1">
                         <div className="flex justify-between text-[11px]">
                           <span className="text-emerald-300 truncate max-w-[82%]">
@@ -1244,7 +1252,6 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* ট্যাব ১: নতুন ২ডি কার্টুন / শর্ট ভিডিও তৈরি */}
                   {studioTab === "create" && (
                     <>
                       <div className="rounded-xl bg-slate-950/90 border border-cyan-500/40 p-3 space-y-2">
@@ -1274,7 +1281,7 @@ export default function App() {
                           onChange={(e) => setManualVideoTopic(e.target.value)}
                           placeholder={
                             selectedMediaMode === "cartoon"
-                              ? "গল্পের আইডিয়া লিখুন (যেমন: এক অলস ছেলের মাছ চাষের গল্প) অথবা ChatGPT থেকে পুরো ডায়লগ স্ক্রিপ্ট পেস্ট করুন..."
+                              ? "গল্পের আইডিয়া লিখুন (অথবা পার্ট ১ / পার্ট ২ লিখুন), কিংবা ChatGPT থেকে পুরো ডায়লগ স্ক্রিপ্ট পেস্ট করুন..."
                               : "টপিক, গল্প বা মুভির নাম লিখুন (অথবা পুরো স্ক্রিপ্ট পেস্ট করুন)..."
                           }
                           className="w-full rounded-lg bg-slate-900 border border-slate-700 px-2.5 py-2 outline-none resize-y text-slate-100 leading-relaxed"
@@ -1325,7 +1332,6 @@ export default function App() {
                     </>
                   )}
 
-                  {/* ট্যাব ২: AI ভিডিও ডাবিং */}
                   {studioTab === "dub" && (
                     <div className="rounded-xl bg-slate-950/90 border border-pink-500/40 p-3 space-y-2.5">
                       <div className="text-pink-300 font-semibold">
@@ -1438,7 +1444,20 @@ export default function App() {
                     </div>
                   )}
 
-                  {/* তৈরি হওয়া / ডাবিং হওয়া ভিডিও লিস্ট */}
+                  {/* তৈরি হওয়া ভিডিও লিস্ট ও GitHub সিঙ্ক */}
+                  <div className="flex items-center justify-between pt-1">
+                    <span className="text-[11px] font-semibold text-emerald-300">
+                      📽️ তৈরি হওয়া ভিডিও ({videos.length}টি)
+                    </span>
+                    <button
+                      onClick={() => void handleSyncVideos()}
+                      disabled={syncingVideos}
+                      className="text-[11px] px-2.5 py-1 rounded-full bg-emerald-500/15 border border-emerald-400/40 text-emerald-200"
+                    >
+                      {syncingVideos ? "⏳ সিঙ্ক হচ্ছে..." : "🔄 GitHub সিঙ্ক"}
+                    </button>
+                  </div>
+
                   {videos.map((v) => (
                     <div
                       key={v.id}
